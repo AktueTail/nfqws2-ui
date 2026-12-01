@@ -247,6 +247,7 @@ function snapPrune(array &$idx): void
 {
   $cfg = uiSettings()['snapshots'];
   $remote = remoteOn();
+  $dest = remoteDest($cfg['remote']);
   $minTs = time() - 86400 * max(1, (int)$cfg['max_days']);
   $local = array_values(array_filter($idx, fn($e) => ($e['local'] ?? true)));
   $n = count($local);
@@ -263,19 +264,27 @@ function snapPrune(array &$idx): void
     if ($newest || !empty($e['pinned'])) {
       $keep[] = $e;
     } elseif ($remote) {
-      if (empty($e['remote'])) {
+      if (!snapOnNas($e, $dest)) {
         $keep[] = $e;   // ещё не дошёл до NAS
         continue;
       }
-      @unlink(SNAP_DIR . "/{$e['id']}.tar.gz");
+      $file = SNAP_DIR . "/{$e['id']}.tar.gz";
+      if (is_file($file) && !@unlink($file)) {
+        $keep[] = $e;
+        continue;
+      }
       $e['local'] = false;
       unset($e['files']);   // хеши файлов нужны только для «отличается от текущего», а список на NAS растёт без конца
       $keep[] = $e;
     } elseif ($i >= $n - max(5, (int)$cfg['max_count']) && $e['ts'] >= $minTs) {
       $keep[] = $e;
     } else {
-      @unlink(SNAP_DIR . "/{$e['id']}.tar.gz");
-      if (!empty($e['remote'])) {
+      $file = SNAP_DIR . "/{$e['id']}.tar.gz";
+      if (is_file($file) && !@unlink($file)) {
+        $keep[] = $e;
+        continue;
+      }
+      if (snapHasNas($e)) {
         $e['local'] = false;
         unset($e['files']);
         $keep[] = $e;
@@ -296,6 +305,72 @@ define('REMOTE_STATE', UI_CONF_DIR . '/remote.json');
 function remoteCfg(): array
 {
   return uiSettings()['snapshots']['remote'];
+}
+
+function remoteEndpoint(array $c): array
+{
+  return [strtolower($c['host']), (int)$c['port'], $c['user']];
+}
+
+// A copy belongs to an SSH destination, including the directory forced by authorized_keys.
+function remoteDest(array $c): string
+{
+  return hash('sha256', json_encode([...remoteEndpoint($c), $c['dir']]));
+}
+
+// Старый приёмник отвечает «ok» без папки. Привязываем такой ответ к исходной настройке SSH.
+function remoteLegacyDir(array $c): ?string
+{
+  $lock = snapLock();
+  if (!$lock) {
+    return null;
+  }
+  $file = SNAP_DIR . '/.nas-dirs.json';
+  $dirs = json_decode((string)@file_get_contents($file), true) ?: [];
+  $key = hash('sha256', json_encode(remoteEndpoint($c)));
+  if (!isset($dirs[$key])) {
+    $dirs[$key] = $c['dir'];
+    if (!putSafe($file, json_encode($dirs, JSON_UNESCAPED_SLASHES))) {
+      fclose($lock);
+      return null;
+    }
+  }
+  fclose($lock);
+  return $dirs[$key];
+}
+
+// До смены адреса или папки привязываем отметки старого формата к действующей настройке.
+function snapRememberNas(array $c): bool
+{
+  if ($c['host'] === '' || $c['user'] === '') {
+    return true;
+  }
+  if (remoteLegacyDir($c) === null || !($lock = snapLock())) {
+    return false;
+  }
+  $idx = snapIndex();
+  $changed = false;
+  foreach ($idx as &$e) {
+    if (!empty($e['remote'])) {
+      $e['remote_dests'][] = remoteDest($c);
+      unset($e['remote']);
+      $changed = true;
+    }
+  }
+  unset($e);
+  $ok = !$changed || snapSaveIndex($idx);
+  fclose($lock);
+  return $ok;
+}
+
+function snapOnNas(array $entry, string $dest): bool
+{
+  return in_array($dest, $entry['remote_dests'] ?? [], true);
+}
+
+function snapHasNas(array $entry): bool
+{
+  return !empty($entry['remote_dests']) || !empty($entry['remote']);
 }
 
 // dropbear (OpenWrt) или OpenSSH (Entware): у них разные ключи и параметры
@@ -361,9 +436,9 @@ function remoteKeyDelete(): void
 }
 
 // Одна команда на той стороне: ping | list | put <имя> | get <имя>. $in — файл на вход, $out — куда писать вывод
-function remoteCall(string $op, string $name = '', ?string $in = null, ?string $out = null, int $timeout = 30): array
+function remoteCall(string $op, string $name = '', ?string $in = null, ?string $out = null, int $timeout = 30, ?array $c = null): array
 {
-  $c = remoteCfg();
+  $c ??= remoteCfg();
   $tool = remoteTool();
   if (!$tool) {
     return [false, 'на роутере нет ssh-клиента'];
@@ -415,15 +490,32 @@ function remoteCall(string $op, string $name = '', ?string $in = null, ?string $
   return [$rc === 0, $rc === 0 ? $text : ($err !== '' ? $err : "код $rc")];
 }
 
+function remoteMatches(string $reply, array $c): bool
+{
+  if ($reply === 'ok') {
+    return remoteLegacyDir($c) === $c['dir'];
+  }
+  return $c['dir'] === '' ? str_starts_with($reply, 'ok ') : $reply === 'ok ' . $c['dir'];
+}
+
+function remoteCheck(array $c): ?string
+{
+  [$ok, $msg] = remoteCall('ping', '', null, null, 20, $c);
+  if (!$ok) {
+    return trim($msg);
+  }
+  return remoteMatches(trim($msg), $c) ? null : 'Папка на NAS не совпадает. Выполните заново команду настройки из интерфейса.';
+}
+
 function remoteState(array $patch = []): array
 {
   $s = json_decode((string)@file_get_contents(REMOTE_STATE), true);
   $s = is_array($s) ? $s : [];
   if ($patch) {
-    $s = array_merge($s, $patch);
+    $s = array_merge(($s['dest'] ?? null) === ($patch['dest'] ?? null) ? $s : [], $patch);
     @file_put_contents(REMOTE_STATE, json_encode($s, JSON_UNESCAPED_UNICODE));
   }
-  return $s;
+  return ($s['dest'] ?? null) === remoteDest(remoteCfg()) ? $s : [];
 }
 
 // Отправить всё, что ещё не на NAS, и список снимков; после — убрать с роутера лишнее
@@ -433,7 +525,7 @@ function remotePush(): array
     return ['sent' => 0, 'error' => 'отправка на NAS выключена'];
   }
   // the folder appears with the first snapshot: a copy turned on before it would get no lock file (flock(false) — fatal)
-  @mkdir(SNAP_DIR, 0755, true);
+  @mkdir(SNAP_DIR, 0700, true);
   $l = @fopen(SNAP_DIR . '/.push.lock', 'c');
   if (!$l) {
     return ['sent' => 0, 'error' => 'не удалось открыть ' . SNAP_DIR . '/.push.lock'];
@@ -441,42 +533,60 @@ function remotePush(): array
   if (!flock($l, LOCK_EX | LOCK_NB)) {
     return ['sent' => 0, 'error' => null, 'busy' => true];   // уже идёт фоновая отправка
   }
-  remoteState(['try' => time()]);
+  $c = remoteCfg();
+  $dest = remoteDest($c);
+  $meta = ['dest' => $dest];
+  remoteState(['try' => time()] + $meta);
   $sent = 0;
-  $error = null;
-  foreach (snapIndex() as $e) {
+  $error = remoteCheck($c);
+  foreach ($error === null ? snapIndex() : [] as $e) {
     $f = SNAP_DIR . "/{$e['id']}.tar.gz";
-    if (!empty($e['remote']) || !($e['local'] ?? true) || !is_file($f)) {
+    if (snapOnNas($e, $dest) || !($e['local'] ?? true) || !is_file($f)) {
       continue;
     }
-    [$ok, $msg] = remoteCall('put', "{$e['id']}.tar.gz", $f, null, 120);
-    if (!$ok && strpos($msg, 'уже есть') === false) {
-      $error = trim($msg);
+    $name = "{$e['id']}.tar.gz";
+    [$ok, $msg] = remoteCall('put', $name, $f, null, 120, $c);
+    if (!$ok && str_contains($msg, 'уже есть')) {
+      // Старая отметка или совпавшее имя: проверяем, что на NAS лежит именно этот снимок.
+      $tmp = tempnam('/tmp', 'nfqnas');
+      if ($tmp !== false) {
+        [$fetched] = remoteCall('get', $name, null, $tmp, 120, $c);
+        $sum = @hash_file('sha256', $f);
+        $ok = $fetched && $sum !== false && $sum === hash_file('sha256', $tmp);
+        unlink($tmp);
+      }
+    }
+    if (!$ok) {
+      $error = trim($msg) ?: 'не удалось отправить снимок';
       break;
     }
-    $sent++;
     $lock = snapLock();
     $idx = snapIndex();
     foreach ($idx as &$x) {
       if ($x['id'] === $e['id']) {
-        $x['remote'] = true;
+        $x['remote_dests'][] = $dest;
+        unset($x['remote']);
       }
     }
     unset($x);
-    snapSaveIndex($idx);
+    $saved = snapSaveIndex($idx);
     fclose($lock);
+    if (!$saved) {
+      $error = 'Не удалось сохранить отметку о копии на NAS';
+      break;
+    }
+    $sent++;
   }
-  if (!$error) {
+  if ($error === null) {
     $lock = snapLock();
     $idx = snapIndex();
     snapPrune($idx);
     snapSaveIndex($idx);
     fclose($lock);
-    [$ok, $msg] = remoteCall('put', 'index.json', SNAP_DIR . '/index.json');
+    [$ok, $msg] = remoteCall('put', 'index.json', SNAP_DIR . '/index.json', null, 30, $c);
     $error = $ok ? null : 'список снимков: ' . trim($msg);
   }
-  remoteState($error ? ['error' => $error, 'error_ts' => time()] : ['ok' => time(), 'error' => null]);
-  flock($l, LOCK_UN);
+  remoteState(($error !== null ? ['error' => $error, 'error_ts' => time()] : ['ok' => time(), 'error' => null]) + $meta);
   fclose($l);
   return ['sent' => $sent, 'error' => $error];
 }
@@ -496,16 +606,23 @@ function snapArchive(string $id): string
   if (is_file($file)) {
     return $file;
   }
-  $known = array_filter(snapIndex(), fn($e) => $e['id'] === $id);
-  ($known && remoteOn()) || fail('Нет такого снимка', 404);
-  $tmp = "/tmp/nfqws-ui-snap-$id.tar.gz";
-  if (!is_file($tmp) || !filesize($tmp)) {
-    [$ok, $msg] = remoteCall('get', "$id.tar.gz", null, $tmp, 120);
-    exec('tar -tzf ' . escapeshellarg($tmp) . ' >/dev/null 2>&1', $o, $rc);
-    if (!$ok || $rc !== 0) {
-      @unlink($tmp);
-      fail('Не удалось взять снимок с NAS: ' . ($ok ? 'архив повреждён' : $msg), 502);
-    }
+  $c = remoteCfg();
+  $dest = remoteDest($c);
+  $known = array_filter(snapIndex(), fn($e) => $e['id'] === $id && (snapOnNas($e, $dest) || !empty($e['remote'])));
+  ($known && remoteOn()) || fail('Снимка нет на выбранном NAS', 404);
+  $error = remoteCheck($c);
+  if ($error !== null) {
+    fail('Не удалось взять снимок с NAS: ' . $error, 502);
+  }
+  $tmp = tempnam('/tmp', 'nfqnas');
+  if ($tmp === false) {
+    fail('Не удалось создать временный файл', 500);
+  }
+  register_shutdown_function(fn() => @unlink($tmp));
+  [$ok, $msg] = remoteCall('get', "$id.tar.gz", null, $tmp, 120, $c);
+  exec('tar -tzf ' . escapeshellarg($tmp) . ' >/dev/null 2>&1', $o, $rc);
+  if (!$ok || $rc !== 0) {
+    fail('Не удалось взять снимок с NAS: ' . ($ok ? 'архив повреждён' : $msg), 502);
   }
   return $tmp;
 }
@@ -516,7 +633,8 @@ function snapAvailable(string $id): bool
   if (is_file(snapFileOf($id))) {
     return true;
   }
-  return remoteOn() && (bool)array_filter(snapIndex(), fn($e) => $e['id'] === $id && !empty($e['remote']));
+  $dest = remoteDest(remoteCfg());
+  return remoteOn() && (bool)array_filter(snapIndex(), fn($e) => $e['id'] === $id && (snapOnNas($e, $dest) || !empty($e['remote'])));
 }
 
 // Скрипт той стороны: кладётся в домашнюю папку пользователя, вызывается только из authorized_keys
@@ -543,7 +661,7 @@ esac
 mkdir -p "$dir" || exit 1
 umask 077
 case "$op" in
-  ping) echo ok ;;
+  ping) printf 'ok %s\n' "$dir" ;;
   list) cd "$dir" && for f in [0-9]*.tar.gz; do [ -f "$f" ] && echo "$f $(wc -c < "$f")"; done; exit 0 ;;
   get) cat "$dir/$name" ;;
   put)
@@ -557,8 +675,11 @@ SH;
 function remoteSetupCmd(string $dir, string $pub): string
 {
   $line = 'command="sh .nfqws-ui-store.sh ' . $dir . '",restrict ' . $pub;
+  $key = implode(' ', array_slice(preg_split('/\s+/', trim($pub)), 0, 2));
   return "umask 077 && mkdir -p ~/.ssh && cat > ~/.nfqws-ui-store.sh <<'NFQWSUI'\n" . remoteScript() . "\nNFQWSUI\n"
-    . "grep -qF " . escapeshellarg($pub) . " ~/.ssh/authorized_keys 2>/dev/null || echo " . escapeshellarg($line) . " >> ~/.ssh/authorized_keys";
+    . "touch ~/.ssh/authorized_keys && tmp=\$(mktemp ~/.ssh/authorized_keys.XXXXXX) && awk -v key=" . escapeshellarg($key)
+    . " 'index(\" \" \$0 \" \", \" \" key \" \") == 0' ~/.ssh/authorized_keys > \"\$tmp\" && printf '%s\\n' "
+    . escapeshellarg($line) . " >> \"\$tmp\" && mv \"\$tmp\" ~/.ssh/authorized_keys";
 }
 
 // Содержимое одного файла из снимка
@@ -656,6 +777,9 @@ function restoreArchive(string $archive, string $reason, bool $nfqOnly = false, 
       $hash = md5_file($src);
       if (in_array($dst, $keep, true) || ($hash !== false && is_file($dst) && md5_file($dst) === $hash)) {
         continue;
+      }
+      if ($dst === UI_SETTINGS && !snapRememberNas(remoteCfg())) {
+        throw new RuntimeException('Не удалось сохранить привязку старых снимков к NAS');
       }
       $dir = dirname($dst);
       if (isset($staged[$dst]) || is_link($dst) || (file_exists($dst) && !is_file($dst))

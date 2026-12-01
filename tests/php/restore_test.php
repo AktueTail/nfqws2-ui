@@ -73,6 +73,44 @@ try {
     || file_get_contents(CONF_FILE) !== $manual) {
     throw new RuntimeException('Откат затёр правку, сделанную после применения');
   }
+  $nas = ['enabled' => true, 'host' => 'nas.example', 'user' => 'backups', 'port' => 22, 'dir' => '/archive', 'keep_local' => 1];
+  $oldDest = remoteDest($nas);
+  if (!remoteMatches('ok', $nas) || !remoteMatches('ok /archive', $nas)) {
+    throw new RuntimeException('После обновления должен работать и старый приёмник NAS');
+  }
+  $legacyId = '20200101-000000';
+  $legacyEntry = ['id' => $legacyId, 'local' => false, 'remote' => true];
+  file_put_contents(REMOTE_KEY, 'fixture');
+  file_put_contents(UI_SETTINGS, json_encode(['snapshots' => ['remote' => $nas]]));
+  snapSaveIndex([...snapIndex(), $legacyEntry]);
+  if (!snapAvailable($legacyId) || !snapRememberNas($nas) || !snapAvailable($legacyId)) {
+    throw new RuntimeException('Обновление должно оставить старый снимок доступным на его NAS');
+  }
+  $nas['dir'] = '/new-archive';
+  if (remoteMatches('ok', $nas) || !remoteMatches('ok /new-archive', $nas)) {
+    throw new RuntimeException('Смена папки требует подтверждения новой папки');
+  }
+  $newDest = remoteDest($nas);
+  file_put_contents(UI_SETTINGS, json_encode(['snapshots' => ['remote' => $nas]]));
+  if (snapAvailable($legacyId)) {
+    throw new RuntimeException('Старый снимок ошибочно отмечен на новом NAS');
+  }
+  $idx = [
+    ['id' => $snapshot['id'], 'remote_dests' => [$oldDest]],
+    ['id' => $settingsChanged['id'], 'remote_dests' => [$newDest]],
+    ['id' => $largeChanged['id']],
+  ];
+  snapPrune($idx);
+  if (!is_file(snapFileOf($snapshot['id'])) || is_file(snapFileOf($settingsChanged['id']))
+    || !$idx[1]['remote_dests'] || $idx[1]['local'] !== false) {
+    throw new RuntimeException('Удалять местный архив можно только после отправки на текущий NAS');
+  }
+  $receiver = ROOT . '/receiver.sh';
+  file_put_contents($receiver, remoteScript());
+  exec('SSH_ORIGINAL_COMMAND=ping sh ' . escapeshellarg($receiver) . ' ' . escapeshellarg(ROOT . '/nas'), $ping, $rc);
+  if ($rc !== 0 || $ping !== ['ok ' . ROOT . '/nas']) {
+    throw new RuntimeException('NAS должен подтвердить свою папку');
+  }
 } finally {
   exec('rm -rf ' . escapeshellarg(ROOT));
 }
