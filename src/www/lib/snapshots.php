@@ -966,19 +966,53 @@ function histAppend(array $e): void
   if (!empty($GLOBALS['UNDO_OF'])) {
     $e['undo_of'] = $GLOBALS['UNDO_OF'];
   }
-  file_put_contents(HIST_DIR . '/log.jsonl', json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND);
+  file_put_contents(HIST_DIR . '/log.jsonl', json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
 }
 
-function histLog(): array
+// Для журнала и Undo читаем последние строки первыми, не загружая весь файл.
+function histLines($f, int $end, bool $newestFirst): Generator
 {
-  $r = [];
-  foreach (@file(HIST_DIR . '/log.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $l) {
-    $e = json_decode($l, true);
-    if (is_array($e)) {
-      $r[] = $e;
+  if (!$newestFirst) {
+    while (ftell($f) < $end && ($line = fgets($f)) !== false) {
+      yield $line;
+    }
+    return;
+  }
+  $tail = '';
+  for (; $end > 0; $end -= $size) {
+    $size = min(32768, $end);
+    if (fseek($f, $end - $size) !== 0 || ($chunk = fread($f, $size)) === false) {
+      return;
+    }
+    $lines = explode("\n", $chunk . $tail);
+    $tail = array_shift($lines);
+    for ($i = count($lines) - 1; $i >= 0; $i--) {
+      yield $lines[$i];
     }
   }
-  return $r;
+  yield $tail;
+}
+
+function histLog(bool $newestFirst = false): Generator
+{
+  $f = @fopen(HIST_DIR . '/log.jsonl', 'r');
+  if (!$f) {
+    return;
+  }
+  try {
+    flock($f, LOCK_SH);
+    $size = fstat($f)['size'];
+    // Возврат версии пишет в этот же журнал, пока читатель ещё открыт.
+    flock($f, LOCK_UN);
+    foreach (histLines($f, $size, $newestFirst) as $line) {
+      $e = json_decode($line, true);
+      if (is_array($e)) {
+        yield $e;
+      }
+    }
+  } finally {
+    fclose($f);
+  }
 }
 
 // Запись файла через интерфейс: сначала фиксируем чужие правки и делаем снимок, потом пишем
@@ -1030,7 +1064,7 @@ function historyOf(string $path): array
   $base = basename($path);
   $dir = dirname($path);
   $r = [];
-  foreach (array_reverse(histLog()) as $e) {
+  foreach (histLog(true) as $e) {
     if (($e['path'] ?? null) === $path && $e['to']) {
       $r[] = ['id' => 'h:' . $e['to'], 'kind' => 'history', 'name' => $e['note'] ?: $e['source'], 'source' => $e['source'], 'mtime' => $e['ts'], 'size' => null];
     }
