@@ -89,6 +89,18 @@ try {
     || file_get_contents(CONF_FILE) !== $manual) {
     throw new RuntimeException('Откат затёр правку, сделанную после применения');
   }
+  $history = HIST_DIR . '/state.json';
+  $mtime = time() - 300;
+  touch($history, $mtime);
+  historyScan('auto');
+  clearstatcache(true, $history);
+  if (filemtime($history) !== $mtime) {
+    throw new RuntimeException('Чтение неизменившейся истории писало на диск');
+  }
+  file_put_contents(CONF_FILE, "TCP_PORTS=9443\n");
+  if (historyScan('auto') !== 1 || histState()[CONF_FILE] !== md5_file(CONF_FILE)) {
+    throw new RuntimeException('Изменение не записано в историю');
+  }
   $nas = ['enabled' => true, 'host' => 'nas.example', 'user' => 'backups', 'port' => 22, 'dir' => '/archive', 'keep_local' => 1];
   $oldDest = remoteDest($nas);
   if (!remoteMatches('ok', $nas) || !remoteMatches('ok /archive', $nas)) {
