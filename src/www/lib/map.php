@@ -418,6 +418,7 @@ return array (
       6 => 'state',
     ),
     'list_move' => array (
+      0 => 'lists',
     ),
     'list_remove' => array (
       0 => 'service',

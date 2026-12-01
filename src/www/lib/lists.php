@@ -144,3 +144,41 @@ function listsInventory(array $profiles): array
   usort($res, fn($a, $b) => [!$a['used'], $a['kind'] !== 'host', $a['name']] <=> [!$b['used'], $b['kind'] !== 'host', $b['name']]);
   return $res;
 }
+
+// При переносе сперва записываем назначение, чтобы ошибка записи не потеряла строки источника.
+function listMove(string $from, string $toPath, array $items, bool $copy): int
+{
+  if (!is_file($from) || !is_file($toPath)) {
+    fail('Файл не найден', 404);
+  }
+  $from === $toPath && fail('Это тот же список');
+  // Одна выбранная запись — одна строка.
+  $items = array_values(array_filter($items, fn($x) => is_string($x) && !preg_match('/[\r\n]/', $x)));
+  $want = array_flip(array_map(fn($x) => strtolower(trim($x)), $items));
+  $toText = @file_get_contents($toPath);
+  $fromText = $copy ? '' : @file_get_contents($from);
+  if ($toText === false || $fromText === false) {
+    fail('Не удалось прочитать список', 500);
+  }
+  $toText = rtrim($toText, "\n");
+  $toLines = $toText === '' ? [] : explode("\n", $toText);
+  $have = array_flip(array_map(fn($l) => strtolower(trim($l)), $toLines));
+  foreach ($items as $it) {
+    $key = strtolower(trim($it));
+    if (!isset($have[$key])) {
+      $toLines[] = trim($it);
+      $have[$key] = true;
+    }
+  }
+  $what = implode(', ', array_slice($items, 0, 5)) . (count($items) > 5 ? ' и ещё ' . (count($items) - 5) : '');
+  if (!writeWithBackup($toPath, implode("\n", $toLines), ($copy ? 'скопировано из ' : 'перенесено из ') . basename($from) . ": $what")) {
+    fail('Не удалось записать список назначения', 500);
+  }
+  if (!$copy) {
+    $fromLines = array_filter(explode("\n", rtrim($fromText, "\n")), fn($l) => !isset($want[strtolower(trim($l))]));
+    if (!writeWithBackup($from, implode("\n", $fromLines), 'перенесено в ' . basename($toPath) . ": $what")) {
+      fail('Записи добавлены в новый список. Удалить их из исходного списка не удалось.', 500);
+    }
+  }
+  return count($items);
+}
