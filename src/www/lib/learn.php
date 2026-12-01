@@ -265,7 +265,8 @@ function learnTmpOk(): bool
 
 function learnKeep(): void
 {
-  if (is_file(LEARN_TMP) && (@filemtime(LEARN_TMP) > (@filemtime(LEARN_KEEP) ?: 0))) {
+  if (is_file(LEARN_TMP) && (@filemtime(LEARN_TMP) > (@filemtime(LEARN_KEEP) ?: 0))
+    && hash_file('sha256', LEARN_TMP) !== @hash_file('sha256', LEARN_KEEP)) {
     @copy(LEARN_TMP, LEARN_KEEP . '.new') && @chmod(LEARN_KEEP . '.new', 0644) && @rename(LEARN_KEEP . '.new', LEARN_KEEP);
   }
 }

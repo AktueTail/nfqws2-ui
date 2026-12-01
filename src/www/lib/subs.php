@@ -9,9 +9,8 @@ defined('API_FILE') || exit;
 
 function subsRun(?string $only = null): array
 {
-  $s = uiSettings();
   $report = [];
-  foreach ($s['subs'] as $sub) {
+  foreach (refreshItems('subs', uiSettings()['subs']) as $sub) {
     if ($only !== null && $sub['list'] !== $only) {
       continue;
     }
@@ -33,28 +32,21 @@ function subsRun(?string $only = null): array
       } else {
         $old = is_file($path) ? file_get_contents($path) : '';
         [$added, $removed] = lineDelta($old, $text);
-        if ($old !== $text) {
-          writeWithBackup($path, $text, 'обновлено по подписке: +' . count($added) . ' −' . count($removed));
+        if ($old !== $text && !writeWithBackup($path, $text, 'обновлено по подписке: +' . count($added) . ' −' . count($removed))) {
+          $sub['status'] = 'error';
+          $sub['error'] = 'не удалось записать список';
+        } else {
+          $sub['status'] = 'ok';
+          $sub['error'] = null;
+          $sub['count'] = $lines;
+          $sub['changed'] = $old !== $text ? ['added' => count($added), 'removed' => count($removed)] : null;
         }
-        $sub['status'] = 'ok';
-        $sub['error'] = null;
-        $sub['count'] = $lines;
-        $sub['changed'] = $old !== $text ? ['added' => count($added), 'removed' => count($removed)] : null;
       }
     }
     @unlink($tmp);
     $report[] = $sub;
   }
-  // the downloads take up to a minute each: what the page saved meanwhile (token, sites, other subscriptions) stays —
-  // only the results of these subscriptions go into the settings read now
-  $s = uiSettings();
-  $byList = array_column($report, null, 'list');
-  foreach ($s['subs'] as $i => $sub) {
-    if (isset($byList[$sub['list']]) && $byList[$sub['list']]['url'] === $sub['url']) {
-      $s['subs'][$i] = $byList[$sub['list']];
-    }
-  }
-  saveUiSettings($s);
+  refreshItems('subs', uiSettings()['subs'], $report);
   return $report;
 }
 

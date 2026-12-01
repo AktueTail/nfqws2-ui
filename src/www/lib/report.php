@@ -415,10 +415,10 @@ function asnResolve(string $q): array
   return ['asn' => (int)$ni['asns'][0], 'via' => "$host → $ip → {$ni['prefix']}"];
 }
 
-function asnFetch(int $asn): array
+function asnFetch(int $asn, ?array $pf = null): array
 {
   $ov = ripe('as-overview', "AS$asn");
-  $pf = ripe('announced-prefixes', "AS$asn");
+  $pf ??= ripe('announced-prefixes', "AS$asn");
   if ($pf === null) {
     fail('RIPEstat не ответил — попробуйте позже');
   }
@@ -453,14 +453,24 @@ function asnWrite(array $a, bool $auto): array
 {
   $name = "ipset_as{$a['asn']}.list";
   $path = LISTS_DIR . '/' . $name;
-  $text = "# AS{$a['asn']} {$a['holder']} — префиксы по данным RIPEstat, " . ldate('Y-m-d') . "\n" . implode("\n", $a['prefixes']) . "\n";
-  if (!writeWithBackup($path, $text, "список по AS{$a['asn']}: " . count($a['prefixes']) . ' префиксов')) {
+  $header = "# AS{$a['asn']} {$a['holder']} — префиксы по данным RIPEstat, ";
+  $prefixes = implode("\n", $a['prefixes']) . "\n";
+  $old = explode("\n", (string)@file_get_contents($path), 2);
+  if ((!preg_match('/^' . preg_quote($header, '/') . '\d{4}-\d{2}-\d{2}$/D', $old[0]) || ($old[1] ?? '') !== $prefixes)
+    && !writeWithBackup($path, $header . ldate('Y-m-d') . "\n" . $prefixes, "список по AS{$a['asn']}: " . count($a['prefixes']) . ' префиксов')) {
     fail('Не удалось записать список', 500);
   }
   $s = uiSettings();
-  $s['asn'] = array_values(array_filter($s['asn'], fn($x) => $x['asn'] !== $a['asn']));
-  $s['asn'][] = ['asn' => $a['asn'], 'holder' => $a['holder'], 'list' => $name, 'auto' => $auto, 'last' => time(), 'count' => count($a['prefixes']), 'error' => null];
-  saveUiSettings($s);
+  $entry = ['asn' => $a['asn'], 'holder' => $a['holder'], 'list' => $name, 'auto' => $auto, 'count' => count($a['prefixes'])];
+  $i = array_search($a['asn'], array_column($s['asn'], 'asn'), true);
+  if ($i === false) {
+    $s['asn'][] = $entry;
+    saveUiSettings($s);
+  } elseif (array_intersect_key($s['asn'][$i], $entry) != $entry) {
+    $s['asn'][$i] = $entry;
+    saveUiSettings($s);
+  }
+  refreshItems('asn', $s['asn'], [$entry + ['last' => time(), 'error' => null]]);
   return ['name' => $name, 'path' => $path, 'count' => count($a['prefixes'])];
 }
 
@@ -468,7 +478,7 @@ function asnWrite(array $a, bool $auto): array
 function asnRun(): void
 {
   $s = uiSettings();
-  foreach ($s['asn'] as $i => $x) {
+  foreach ($s['asn'] as $x) {
     if (empty($x['auto']) || !is_file(LISTS_DIR . '/' . $x['list'])) {
       continue;
     }
@@ -477,7 +487,7 @@ function asnRun(): void
     if ($pf === null) {
       $err = 'RIPEstat не ответил';
     } else {
-      $a = asnFetch((int)$x['asn']);
+      $a = asnFetch((int)$x['asn'], $pf);
       if (!$a['prefixes'] || count($a['prefixes']) * 3 < (int)$x['count']) {
         $err = 'ответ подозрительно мал (' . count($a['prefixes']) . ' вместо ' . $x['count'] . ') — список не тронут';
       } else {
@@ -485,13 +495,8 @@ function asnRun(): void
         continue;
       }
     }
-    $s = uiSettings();
-    foreach ($s['asn'] as $k => $y) {
-      if ($y['asn'] === $x['asn']) {
-        $s['asn'][$k]['error'] = $err;
-        $s['asn'][$k]['last'] = time();
-      }
-    }
-    saveUiSettings($s);
+    $x['last'] = time();
+    $x['error'] = $err;
+    refreshItems('asn', uiSettings()['asn'], [$x]);
   }
 }

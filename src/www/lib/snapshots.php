@@ -90,6 +90,11 @@ function putSynced(string $file, string $data): bool
 // share one, and one could rename the other's half-written copy into place (settings.json — the token, the sites)
 function putSafe(string $path, string $data, bool $preserve = false): bool
 {
+  clearstatcache(true, $path);
+  if (!is_link($path) && is_file($path) && filesize($path) === strlen($data)
+    && @hash_file('sha256', $path) === hash('sha256', $data)) {
+    return true;
+  }
   // what a write cut off by a power loss left behind (older than a minute: a write going on now is not touched)
   foreach (glob("$path.tmp*") ?: [] as $old) {
     if (time() - (int)@filemtime($old) > 60) {
@@ -104,6 +109,36 @@ function putSafe(string $path, string $data, bool $preserve = false): bool
   }
   @unlink($tmp);
   return false;
+}
+
+// Результаты проверок меняются чаще настроек и теряются при перезагрузке. Старые поля остаются запасным вариантом.
+function refreshItems(string $group, array $items, ?array $results = null): array
+{
+  $path = CACHE_DIR . "/refresh-$group.json";
+  $lock = false;
+  if ($results !== null) {
+    @mkdir(CACHE_DIR, 0700, true);
+    $lock = @fopen("$path.lock", 'ce');
+    if (!$lock || !flock($lock, LOCK_EX)) {
+      return $items;
+    }
+  }
+  $key = fn($item) => hash('sha256', $item['list'] . "\n" . ($item['url'] ?? $item['asn'] ?? ''));
+  $status = json_decode((string)@file_get_contents($path), true) ?: [];
+  if ($results !== null) {
+    $keys = array_flip(array_map($key, $items));
+    $status = array_intersect_key($status, $keys);
+    $fields = array_flip($group === 'subs' ? ['last', 'error', 'status', 'count', 'changed'] : ['last', 'error']);
+    foreach ($results as $item) {
+      $id = $key($item);
+      if (isset($keys[$id])) {
+        $status[$id] = array_intersect_key($item, $fields);
+      }
+    }
+    putSafe($path, json_encode($status, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE));
+    fclose($lock);
+  }
+  return array_map(fn($item) => ($status[$key($item)] ?? []) + $item, $items);
 }
 
 function saveUiSettings(array $s): void

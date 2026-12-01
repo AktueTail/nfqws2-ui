@@ -1318,6 +1318,8 @@ switch ($cmd) {
     $s = uiSettings();
     $s['notify']['tg_token'] = $s['notify']['tg_token'] ? '••••' : '';
     $s['notify']['proxy'] = maskProxy($s['notify']['proxy']);
+    $s['asn'] = refreshItems('asn', $s['asn']);
+    $s['subs'] = refreshItems('subs', $s['subs']);
     respond($s);
 
   case 'monitor_get':
@@ -1586,7 +1588,7 @@ switch ($cmd) {
       $s['asn'] = $keep;
       saveUiSettings($s);
     }
-    respond(['items' => $keep]);
+    respond(['items' => refreshItems('asn', $keep)]);
 
   case 'asn_lookup':
     session_write_close();
@@ -1616,7 +1618,7 @@ switch ($cmd) {
     }
     $s['asn'] = array_values($s['asn']);
     saveUiSettings($s);
-    respond(['items' => $s['asn']]);
+    respond(['items' => refreshItems('asn', $s['asn'], [])]);
 
   case 'conns_devices':
     respond(['items' => connDevices(), 'noacct' => connNoAcct(), 'tcpdump' => tcpdumpBin() !== null]);
