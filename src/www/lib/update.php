@@ -263,8 +263,12 @@ function nfqUpdateStart(string $ver, bool $rollback): void
     fail($rollback ? "Сейчас стоит $cur — возвращать нечего" : "Уже стоит $cur");
   }
   $name = nfqAssetName($ver);
+  $sum = nfqAssetSum($ver, $name);
+  if ($sum === null) {
+    fail('GitHub не вернул контрольную сумму пакета. Повторите позже.', 502);
+  }
   $d = nfqUpdData();
-  $d['job'] = ['from' => $cur, 'to' => $ver, 'rollback' => $rollback, 'name' => $name, 'sum' => nfqAssetSum($ver, $name),
+  $d['job'] = ['from' => $cur, 'to' => $ver, 'rollback' => $rollback, 'name' => $name, 'sum' => $sum,
     'snap' => $rollback ? ($d['result']['snap'] ?? null) : null, 'started' => time()];
   nfqUpdSave($d);
   file_put_contents(NFQ_UPDATE_LOG, '');
@@ -309,6 +313,30 @@ function nfqExec(string $cmd, int $timeout): ?int
   return null;
 }
 
+// Перед откатом самого пакета тоже сохраняем файлы, лежащие сейчас на роутере.
+function nfqUpdateBackup(array $job): ?array
+{
+  $reason = $job['rollback'] ? 'перед возвратом nfqws2' : 'перед обновлением nfqws2';
+  $snap = snapshotCreate($reason, false, "nfqws2 {$job['from']} → {$job['to']}");
+  if (!$snap || $job['rollback']) {
+    return $snap;
+  }
+  $lock = snapLock();
+  $idx = snapIndex();
+  $found = false;
+  foreach ($idx as &$e) {
+    if ($e['id'] === $snap['id']) {
+      $e['pinned'] = $found = true;
+    } elseif (($e['reason'] ?? '') === $reason) {
+      $e['pinned'] = false;
+    }
+  }
+  unset($e);
+  $ok = $found && snapSaveIndex($idx);
+  fclose($lock);
+  return $ok ? $snap : null;
+}
+
 // Фоновое задание: снимок → скачать пакет → сверить сумму → поставить → nfqws2 работает? → проверить сайты
 function nfqUpdateJob(): void
 {
@@ -340,6 +368,9 @@ function nfqUpdateJob(): void
     nfqLog('[exit 1]');
     exit(0);
   };
+  if (!preg_match('/^[0-9a-f]{64}$/D', (string)($job['sum'] ?? ''))) {
+    $fail('нет контрольной суммы пакета из выпуска на GitHub');
+  }
   $from = $job['from'];
   $to = $job['to'];
   nfqLog(($job['rollback'] ? 'Возврат' : 'Обновление') . " nfqws2: $from → $to");
@@ -350,29 +381,11 @@ function nfqUpdateJob(): void
     $hist = $mon['sites'][$h] ?? [];
     $before[$h] = $hist ? end($hist)[1] : null;
   }
-  $snap = null;
-  if (!$job['rollback']) {
-    $snap = snapshotCreate('перед обновлением nfqws2', false, "nfqws2 $from → $to");
-    if ($snap) {
-      // закрепляем: при откате из этого снимка вернутся конфиг и списки
-      $lock = snapLock();
-      $idx = snapIndex();
-      // закреплённым держим только снимок последнего обновления
-      foreach ($idx as &$e) {
-        if ($e['id'] === $snap['id']) {
-          $e['pinned'] = true;
-        } elseif (($e['reason'] ?? '') === 'перед обновлением nfqws2') {
-          $e['pinned'] = false;
-        }
-      }
-      unset($e);
-      snapSaveIndex($idx);
-      fclose($lock);
-      nfqLog('Снимок конфига и списков: ' . $snap['id']);
-    } else {
-      nfqLog('Снимок сделать не удалось — продолжаю без него');
-    }
+  $snap = nfqUpdateBackup($job);
+  if (!$snap) {
+    $fail('не удалось сохранить снимок конфига и списков перед установкой');
   }
+  nfqLog('Снимок конфига и списков: ' . $snap['id']);
   $url = 'https://github.com/' . NFQ_REPO . '/releases/download/v' . $to . '/' . $job['name'];
   $file = '/tmp/' . $job['name'];
   nfqLog('Скачиваю ' . $url);
@@ -390,11 +403,11 @@ function nfqUpdateJob(): void
     $fail('файл не скачался: ' . ($err ?: "HTTP $code"));
   }
   $sum = hash_file('sha256', $file);
-  if ($job['sum'] && $sum !== $job['sum']) {
+  if ($sum !== $job['sum']) {
     @unlink($file);
     $fail("сумма файла не сходится с выпуском на GitHub ($sum)");
   }
-  nfqLog('Скачано ' . round(filesize($file) / 1024) . ' КБ' . ($job['sum'] ? ', сумма SHA-256 сошлась' : ', сумму сверить не с чем (GitHub не ответил)'));
+  nfqLog('Скачано ' . round(filesize($file) / 1024) . ' КБ' . ', сумма SHA-256 сошлась');
   if (pkgApk()) {
     $cmd = 'apk add --allow-untrusted ' . escapeshellarg($file);
   } else {
