@@ -186,9 +186,9 @@ function snapPaths(): array
 {
   // пути от корня, как на диске: в Entware (Keenetic) — opt/etc/…
   $p = [substr(CONF_FILE, 1), substr(LISTS_DIR, 1), substr(CONF_DIR, 1) . '/blobs'];
-  // настройки интерфейса — кроме ключа роутера для NAS: закрытый ключ не должен уходить ни на NAS, ни в скачанный архив
-  foreach (glob(UI_CONF_DIR . '/*') ?: [] as $f) {
-    if (is_file($f) && !preg_match('/^(remote_key(\.pub)?|known_hosts)$|\.(tmp|bad)$/', basename($f))) {
+  // Только настройки: журналы, очереди и незавершённые операции относятся к текущему роутеру.
+  foreach (snapConfigPaths() as $f) {
+    if (is_file($f) && !is_link($f)) {
       $p[] = substr($f, 1);
     }
   }
@@ -774,6 +774,10 @@ function restoreArchive(string $archive, string $reason, bool $nfqOnly = false, 
         continue;
       }
       $dst = ROOT . '/' . preg_replace('#^opt/#', '', $e);
+      // В старых снимках есть статусы заданий. Не поднимаем их снова после восстановления.
+      if (dirname($dst) === UI_CONF_DIR && !in_array($dst, snapConfigPaths(), true)) {
+        continue;
+      }
       $hash = md5_file($src);
       if (in_array($dst, $keep, true) || ($hash !== false && is_file($dst) && md5_file($dst) === $hash)) {
         continue;
