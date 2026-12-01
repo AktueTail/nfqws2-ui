@@ -15,6 +15,16 @@ base('без входа — форма входа', async ({ page, baseURL }) =>
   await expect(page.locator('#login-user')).toHaveValue('root');
 });
 
+base('неизвестный идентификатор сеанса заменяется', async ({ context, page, baseURL }) => {
+  const unknown = 'e2eunknownsession' + Date.now();
+  await context.addCookies([{ name: 'PHPSESSID', value: unknown, url: baseURL }]);
+  await page.goto(baseURL);
+  await expect(page.locator('#login-pass')).toBeVisible();
+  const session = (await context.cookies()).find((c) => c.name === 'PHPSESSID');
+  expect(session?.value).toBeTruthy();
+  expect(session.value).not.toBe(unknown);
+});
+
 base('неверный пароль — ошибка на форме', async ({ page, baseURL }, info) => {
   await page.goto(baseURL);
   await page.fill('#login-pass', 'e2e-wrong-' + Date.now());
