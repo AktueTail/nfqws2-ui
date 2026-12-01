@@ -17,6 +17,12 @@ function putSafe(string $path, string $data, bool $preserve = false): bool
   return true;
 }
 
+$beforeBoot = ['state' => 'checking', 'boot' => 'boot-one', 'deadline' => time() + 180];
+if (dirname(PENDING_FILE) !== UI_CONF_DIR || pendingDue($beforeBoot, 60, 'boot-one')
+  || !pendingDue($beforeBoot, 60, 'boot-two') || pendingDue(['state' => 'confirmed'] + $beforeBoot, 60, 'boot-two')) {
+  throw new RuntimeException('Неверный срок отката после перезагрузки');
+}
+
 try {
   $conf = CONF_DIR . '/nfqws2.conf';
   $old = "TCP_PORTS=443\n";
