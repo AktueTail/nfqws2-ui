@@ -269,15 +269,14 @@ generate() {
 
 restart_lighttpd() {
 	svc lighttpd enable 2>/dev/null
-	svc lighttpd restart >/dev/null 2>&1
+	svc lighttpd restart >/dev/null 2>&1 || return 1
 	sleep 1
 	[ -z "$NFQWS_UI_TEST" ] || return 0
-	pidof lighttpd >/dev/null || die "lighttpd не запустился, проверьте конфиг: lighttpd -tt -f $LMAIN"
+	pidof lighttpd >/dev/null || return 1
 	# a pid proves little: Keenetic's firmware runs a lighttpd of its own. Our ports must answer (up to 5 s)
 	i=0
 	while [ -n "$(deaf_ports)" ] && [ "$i" -lt 5 ]; do sleep 1; i=$((i + 1)); done
-	d=$(deaf_ports)
-	[ -z "$d" ] || die "lighttpd запущен, но порт $d не слушает — проверьте конфиг: lighttpd -tt -f $LMAIN"
+	[ -z "$(deaf_ports)" ]
 }
 
 apply_web() {
@@ -285,17 +284,35 @@ apply_web() {
 	mkdir -p "$CONF_DIR"
 	old=
 	if [ -f "$LCONF" ]; then
-		old=/tmp/nfqws-ui-lighttpd.conf.prev
-		cp -p "$LCONF" "$old"
+		old=$(mktemp "$LCONF.prev.XXXXXX") || die "не удалось сохранить конфиг lighttpd"
+		cp -p "$LCONF" "$old" || { rm -f "$old"; die "не удалось сохранить конфиг lighttpd"; }
 	fi
-	generate > "$LCONF.tmp" && mv "$LCONF.tmp" "$LCONF"
+	tmp=$(mktemp "$LCONF.new.XXXXXX") || { rm -f "$old"; die "не удалось подготовить конфиг lighttpd"; }
+	if ! generate > "$tmp" || ! mv "$tmp" "$LCONF"; then
+		rm -f "$tmp" "$old"
+		die "не удалось записать конфиг lighttpd"
+	fi
 	if ! out=$(lighttpd -tt -f "$LMAIN" 2>&1); then
-		if [ -n "$old" ]; then mv "$old" "$LCONF"; else rm -f "$LCONF"; fi
+		if [ -n "$old" ]; then
+			mv "$old" "$LCONF" || die "не удалось вернуть конфиг lighttpd, копия: $old"
+		else
+			rm -f "$LCONF"
+		fi
 		say "$out" >&2
-		die "lighttpd отклонил новый конфиг, прежний возвращён"
+		die "lighttpd отклонил новый конфиг"
 	fi
-	rm -f "$old"
-	restart_lighttpd
+	if restart_lighttpd; then
+		rm -f "$old"
+		return 0
+	fi
+	if [ -z "$old" ]; then
+		rm -f "$LCONF"
+		die "lighttpd не запустился или не слушает нужные порты"
+	fi
+	mv "$old" "$LCONF" || die "не удалось вернуть конфиг lighttpd, копия: $old"
+	load
+	restart_lighttpd && die "lighttpd не запустился с новым конфигом, прежний возвращён"
+	die "Прежний конфиг возвращён, но lighttpd не запустился: lighttpd -tt -f $LMAIN"
 }
 
 # ---------- cron ----------
@@ -639,7 +656,7 @@ apply)
 adopt)
 	if [ "$MANAGED" = false ]; then
 		bak="$LCONF.bak-$(date +%Y%m%d-%H%M%S)"
-		mv "$LCONF" "$bak"
+		cp -p "$LCONF" "$bak" || die "не удалось сохранить прежний конфиг"
 		say "Прежний конфиг сохранён: $bak"
 		MANAGED=true
 		[ "$PORT" = 90 ] && [ -n "$LEGACY_PORT" ] && TAKEOVER=true
