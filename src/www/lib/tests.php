@@ -9,9 +9,18 @@ defined('API_FILE') || exit;
 // проверочные соединения самого роутера — curl ходит с локальных портов TEST_PORTS. Основной nfqws2
 // и трафик сети это не затрагивает (NFQUEUE-вердикт завершает обход mangle, до nfqws_post пакет не доходит).
 
-const TEST_DIR = '/tmp/nfqws-ui-test';
+const TEST_DIR = '/tmp/nfqws-ui-jobs';
 const TEST_QNUM = 301;
 const TEST_PORTS = '40000:40999';
+
+// Для запуска от nobody нужен проход к журналу и копиям автосписков, но остальные файлы пишет только сервер.
+function testDirReady(string $path = TEST_DIR): bool
+{
+  @mkdir($path, 0755);
+  clearstatcache(true, $path);
+  $d = @lstat($path);
+  return $d && $d['uid'] === getmyuid() && ($d['mode'] & 0170022) === 0040000;
+}
 
 // Стандартный набор стратегий для TLS и HTTP (стратегии без payload/filter — только шаги)
 const STD_TLS = [

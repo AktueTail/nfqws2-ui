@@ -285,9 +285,10 @@ function diagBypass(callable $fn)
   if (testRunning()) {
     fail('Сейчас идёт подбор стратегии — диагноз использует те же проверочные правила. Дождитесь окончания подбора.');
   }
-  @mkdir(TEST_DIR, 0777, true);
-  $lock = fopen(TEST_DIR . '/diag.lock', 'c');
-  flock($lock, LOCK_EX);
+  $lock = testDirReady() ? @fopen(TEST_DIR . '/diag.lock', 'c') : false;
+  if (!$lock || !flock($lock, LOCK_EX)) {
+    fail('Не удалось открыть рабочий каталог проверки', 500);
+  }
   $iface = explode(' ', trim(confValues()['ISP_INTERFACE']))[0] ?: 'eth1';
   testRules('bypass', $iface);
   try {
@@ -550,7 +551,9 @@ const QUIC_TRIES = 2;   // UDP теряется — один повтор
 
 function quicPacket(string $host): ?string
 {
-  @mkdir(TEST_DIR, 0777, true);
+  if (!testDirReady()) {
+    return null;
+  }
   $lua = TEST_DIR . '/quic-initial.lua';
   if (!is_file($lua) || md5_file($lua) !== md5(QUIC_LUA)) {
     file_put_contents($lua, QUIC_LUA);

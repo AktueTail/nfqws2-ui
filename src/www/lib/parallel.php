@@ -288,6 +288,9 @@ function testRunning(): bool
 // Фоновое задание (запускается через cron-режим CLI): подбор стратегии или трассировка
 function testJob(): void
 {
+  if (!testDirReady()) {
+    return;
+  }
   $job = json_decode((string)@file_get_contents(TEST_DIR . '/job.json'), true);
   if (!is_array($job)) {
     return;
@@ -344,7 +347,12 @@ function testJob(): void
       array_push($args, ...$pt);
     }
     $log = TEST_DIR . '/trace.log';
-    @unlink($log);
+    if (!putSafe($log, '') || !chmod($log, 0666)) {
+      $status['state'] = 'error';
+      $status['error'] = 'Не удалось подготовить журнал трассировки';
+      testSaveStatus($status);
+      return;
+    }
     // QUIC: the same probe as the pick — the first QUIC packet (made by nfqws2 itself) to one address of the site
     $qip = $pkt = null;
     if ($quic) {

@@ -44,19 +44,17 @@ function autoStreak(array $hist): array
 // requests in the same second (two tabs, a click and the auto-pick from cron) would both start a job on one test queue
 function testLaunch(array $job): bool
 {
-  @mkdir(TEST_DIR, 0777, true);
-  @chmod(TEST_DIR, 0777);
-  $lock = @fopen(TEST_DIR . '/launch.lock', 'ce');   // released when the function returns
-  if ($lock) {
-    flock($lock, LOCK_EX);
+  if (!testDirReady()) {
+    return false;
   }
-  if (testRunning()) {
+  $lock = @fopen(TEST_DIR . '/launch.lock', 'ce');   // released when the function returns
+  if (!$lock || !flock($lock, LOCK_EX) || testRunning()) {
     return false;
   }
   @unlink(TEST_DIR . '/stop');
-  file_put_contents(TEST_DIR . '/job.json', json_encode($job));
-  touch(TEST_DIR . '/trace.log');
-  chmod(TEST_DIR . '/trace.log', 0666);
+  if (!putSafe(TEST_DIR . '/job.json', json_encode($job))) {
+    return false;
+  }
   testSaveStatus(['state' => 'starting', 'type' => $job['type'], 'host' => $job['host'], 'started' => time()] + (isset($job['pick']) ? ['pick' => $job['pick']] : []));
   // Чистое окружение: иначе php-cgi увидит CGI-переменные запроса и не перейдёт в режим задания
   exec('(env -i PATH=' . JOB_PATH . ' NFQWS_UI_CLI=test php-cgi -q -f ' . escapeshellarg(API_FILE) . ' >/dev/null 2>&1 &)');
@@ -71,7 +69,7 @@ function launchJob(array $job): void
 
 function diagBusy(): bool
 {
-  $l = @fopen(TEST_DIR . '/diag.lock', 'c');
+  $l = testDirReady() ? @fopen(TEST_DIR . '/diag.lock', 'c') : false;
   if (!$l) {
     return false;
   }
@@ -172,6 +170,9 @@ function autoTick(): void
 // Конец автоподбора: записать итог, предложить или применить найденное, сообщить в Telegram
 function autoFinish(): void
 {
+  if (!testDirReady()) {
+    return;
+  }
   $job = json_decode((string)@file_get_contents(TEST_DIR . '/job.json'), true);
   $st = testStatus();
   if (empty($job['auto']) || ($st['host'] ?? '') !== $job['host'] || in_array($st['state'] ?? '', ['running', 'starting'], true)) {

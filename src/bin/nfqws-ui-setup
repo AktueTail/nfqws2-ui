@@ -710,7 +710,7 @@ uninstall)
 	fi
 	"$0" remove
 	# the module copy in the nfqws2 lua folder stays: a profile may still load it
-	rm -rf "$WWW" "$SHARE" /tmp/nfqws-ui-cache /tmp/nfqws-ui-test /tmp/nfqws-ui-sess /tmp/nfqws-ui-pending.json /tmp/nfqws-ui-login.json
+	rm -rf "$WWW" "$SHARE" /tmp/nfqws-ui-cache /tmp/nfqws-ui-test /tmp/nfqws-ui-jobs /tmp/nfqws-ui-sess /tmp/nfqws-ui-pending.json /tmp/nfqws-ui-login.json
 	rm -f "$CONF_DIR/.manual" $SBIN/nfqws-ui-setup $SBIN/nfqws-ui
 	say "nfqws2-ui удалён. Настройки, снимки и история остались в $CONF_DIR, $R/etc/nfqws2/.snapshots, $R/etc/nfqws2/.history"
 	;;

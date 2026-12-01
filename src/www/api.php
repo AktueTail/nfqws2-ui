@@ -844,14 +844,8 @@ switch ($cmd) {
     if (testRunning()) {
       fail('Тест уже идёт — дождитесь окончания или остановите его');
     }
-    @mkdir(TEST_DIR, 0777, true);
-    $diagLock = fopen(TEST_DIR . '/diag.lock', 'c');
-    if ($diagLock && !flock($diagLock, LOCK_EX | LOCK_NB)) {
+    if (diagBusy()) {
       fail('Сейчас идёт диагноз сайта — он использует те же проверочные правила. Повторите через несколько секунд.');
-    }
-    if ($diagLock) {
-      flock($diagLock, LOCK_UN);
-      fclose($diagLock);
     }
     $sets = array_values(array_intersect(is_array($in['sets'] ?? null) ? $in['sets'] : ['config', 'std'], ['config', 'ports', 'std', 'hist', 'other', 'community', 'ext', 'full']));
     $own = array_values(array_filter(is_array($in['steps'] ?? null) ? $in['steps'] : [], fn($t) => is_string($t) && preg_match('/^--lua-desync=[^\s"`$\\\\]+$/', $t)));
@@ -1116,7 +1110,9 @@ switch ($cmd) {
     respond(['ok' => true, 'offload' => offloadHwRestore()]);
 
   case 'test_stop':
-    @touch(TEST_DIR . '/stop');
+    if (!testDirReady() || !@touch(TEST_DIR . '/stop')) {
+      fail('Не удалось остановить проверку', 500);
+    }
     respond(['ok' => true]);
 
   case 'test_candidates':
