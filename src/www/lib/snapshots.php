@@ -205,39 +205,53 @@ function snapshotCreate(string $reason, bool $ifChanged = true, string $note = '
   if ($ifChanged && $idx && (end($idx)['hash_version'] ?? 0) === SNAP_HASH_VERSION && end($idx)['files'] === $hashes) {
     return null;
   }
-  $id = ldate('Ymd-His');
-  for ($n = 2; is_file(SNAP_DIR . "/$id.tar.gz"); $n++) {
-    $id = ldate('Ymd-His') . "-$n";
-  }
-  $file = SNAP_DIR . "/$id.tar.gz";
-  exec('tar -czf ' . escapeshellarg($file) . ' -C / ' . implode(' ', array_map('escapeshellarg', snapPaths())) . ' 2>&1', $out, $rc);
-  if ($rc !== 0 || !is_file($file)) {
-    @unlink($file);
+  $paths = snapPaths();
+  $tmp = is_file(CONF_FILE) && is_dir(SNAP_DIR) ? @tempnam(SNAP_DIR, '.snapshot-') : false;
+  if ($tmp === false) {
     return null;
   }
-  $entry = ['id' => $id, 'ts' => time(), 'reason' => $reason, 'note' => $note, 'size' => filesize($file), 'files' => $hashes, 'full' => true, 'hash_version' => SNAP_HASH_VERSION];
-  $lock = snapLock();
-  $idx = snapIndex();   // перечитываем под замком: отправка на NAS могла поменять отметки
-  $idx[] = $entry;
-  if (!snapSaveIndex($idx)) {
+  exec('tar -czf ' . escapeshellarg($tmp) . ' -C / ' . implode(' ', array_map('escapeshellarg', $paths)) . ' 2>&1', $out, $rc);
+  $lock = $rc === 0 && filesize($tmp) > 0 ? snapLock() : false;
+  if (!$lock) {
+    @unlink($tmp);
+    return null;
+  }
+  try {
+    $idx = snapIndex();
+    if ($ifChanged && $idx && (end($idx)['hash_version'] ?? 0) === SNAP_HASH_VERSION && end($idx)['files'] === $hashes) {
+      return null;
+    }
+    $used = array_fill_keys(array_column($idx, 'id'), true);
+    $base = $id = ldate('Ymd-His');
+    for ($n = 2; isset($used[$id]) || file_exists(snapFileOf($id)); $n++) {
+      $id = "$base-$n";
+    }
+    $file = snapFileOf($id);
+    if (!@rename($tmp, $file)) {
+      return null;
+    }
+    $entry = ['id' => $id, 'ts' => time(), 'reason' => $reason, 'note' => $note, 'size' => filesize($file), 'files' => $hashes, 'full' => true, 'hash_version' => SNAP_HASH_VERSION];
+    $idx[] = $entry;
+    if (!snapSaveIndex($idx)) {
+      @unlink($file);
+      return null;
+    }
+    snapPrune($idx);
+    snapSaveIndex($idx);
+  } finally {
     fclose($lock);
-    @unlink($file);
-    return null;
+    @unlink($tmp);
   }
-  snapPrune($idx);
-  snapSaveIndex($idx);
-  fclose($lock);
   remoteKick();
   return $entry;
 }
 
-// Замок на index.json: снимок создаёт запрос интерфейса или cron, а отметки «на NAS» ставит фоновая отправка
+// Замок на index.json: публикуем готовый архив и запись, а отправка на NAS обновляет её под тем же замком.
 function snapLock()
 {
   @mkdir(SNAP_DIR, 0700, true);
-  $l = fopen(SNAP_DIR . '/.lock', 'c');
-  flock($l, LOCK_EX);
-  return $l;
+  $l = @fopen(SNAP_DIR . '/.lock', 'ce');
+  return $l && flock($l, LOCK_EX) ? $l : false;
 }
 
 // Без копий на NAS: хранить по сроку и числу, пять последних и закреплённые — всегда.
@@ -561,6 +575,10 @@ function remotePush(): array
       break;
     }
     $lock = snapLock();
+    if (!$lock) {
+      $error = 'Не удалось открыть список снимков';
+      break;
+    }
     $idx = snapIndex();
     foreach ($idx as &$x) {
       if ($x['id'] === $e['id']) {
@@ -579,12 +597,20 @@ function remotePush(): array
   }
   if ($error === null) {
     $lock = snapLock();
-    $idx = snapIndex();
-    snapPrune($idx);
-    snapSaveIndex($idx);
-    fclose($lock);
-    [$ok, $msg] = remoteCall('put', 'index.json', SNAP_DIR . '/index.json', null, 30, $c);
-    $error = $ok ? null : 'список снимков: ' . trim($msg);
+    if ($lock) {
+      $idx = snapIndex();
+      snapPrune($idx);
+      $saved = snapSaveIndex($idx);
+      fclose($lock);
+      if ($saved) {
+        [$ok, $msg] = remoteCall('put', 'index.json', SNAP_DIR . '/index.json', null, 30, $c);
+        $error = $ok ? null : 'список снимков: ' . trim($msg);
+      } else {
+        $error = 'Не удалось записать список снимков';
+      }
+    } else {
+      $error = 'Не удалось открыть список снимков';
+    }
   }
   remoteState(($error !== null ? ['error' => $error, 'error_ts' => time()] : ['ok' => time(), 'error' => null]) + $meta);
   fclose($l);

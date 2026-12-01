@@ -322,6 +322,9 @@ function nfqUpdateBackup(array $job): ?array
     return $snap;
   }
   $lock = snapLock();
+  if (!$lock) {
+    return null;
+  }
   $idx = snapIndex();
   $found = false;
   foreach ($idx as &$e) {

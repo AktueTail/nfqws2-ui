@@ -1270,6 +1270,9 @@ switch ($cmd) {
     $ids || fail('Не выбрано ни одного снимка');
     array_map('snapFileOf', $ids);   // validates ids
     $lock = snapLock();
+    if (!$lock) {
+      fail('Не удалось открыть список снимков', 500);
+    }
     $idx = snapIndex();
     $keep = [];
     $deleted = $onNas = $freed = 0;
@@ -1294,6 +1297,10 @@ switch ($cmd) {
     respond(['deleted' => $deleted, 'on_nas' => $onNas, 'freed' => $freed]);
 
   case 'snapshot_pin':
+    $lock = snapLock();
+    if (!$lock) {
+      fail('Не удалось открыть список снимков', 500);
+    }
     $idx = snapIndex();
     foreach ($idx as &$e) {
       if ($e['id'] === $str('id')) {
@@ -1301,7 +1308,10 @@ switch ($cmd) {
       }
     }
     unset($e);
-    snapSaveIndex($idx);
+    if (!snapSaveIndex($idx)) {
+      fail('Не удалось записать список снимков', 500);
+    }
+    fclose($lock);
     respond(['ok' => true]);
 
   case 'settings_get':
