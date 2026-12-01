@@ -15,10 +15,10 @@ function tokens(string $s): array
 }
 
 // Значения переменных так, как их видит init-скрипт (через sh)
-function confValues(string $file = CONF_FILE): array
+function confValues(): array
 {
   $names = array_merge(CONF_VARS, ['MODE_AUTO', 'NFQUEUE_NUM', 'USER']);
-  $cmd = '. ' . escapeshellarg($file) . ' >/dev/null 2>&1; for v in '
+  $cmd = '. ' . escapeshellarg(CONF_FILE) . ' >/dev/null 2>&1; for v in '
     . implode(' ', array_map(fn($n) => "\"\$$n\"", $names)) . "; do printf '%s\\001' \"\$v\"; done";
   $vals = explode("\x01", shell_exec('sh -c ' . escapeshellarg($cmd)) ?? '');
   $r = [];
@@ -26,6 +26,48 @@ function confValues(string $file = CONF_FILE): array
     $r[$n] = $vals[$i] ?? '';
   }
   return $r;
+}
+
+// Черновик конфига — только присваивания. Раскрываем ссылки на предыдущие значения, не запускаем sh.
+function confParse(string $text, ?int &$errorLine = null): ?array
+{
+  $ref = '\$(?:[A-Za-z_]\w*+|\{[A-Za-z_]\w*\})';
+  $escape = '\\\\[\s\S]';
+  $bare = <<<'RE'
+[^ \t\r\n'"\\$\x60;|&<>()\x7e]++
+RE;
+  $double = '(?:[^"\\\\$\x60]++|' . $escape . '|' . $ref . ')';
+  $word = "(?:'[^']*'|\"$double*+\"|$escape|$ref|$bare)*+";
+  $line = "~\G[ \t]*(?:(?<name>[A-Za-z_]\w*)=(?<value>$word)(?:[ \t]+#[^\n]*)?|#[^\n]*)?[ \t]*(?:\n|$)~";
+  $values = [];
+  for ($pos = 0, $len = strlen($text); $pos < $len; $pos += strlen($m[0])) {
+    if (!preg_match($line, $text, $m, PREG_UNMATCHED_AS_NULL, $pos) || str_contains($m[0], "\0")) {
+      $errorLine = 1 + substr_count(substr($text, 0, $pos), "\n");
+      return null;
+    }
+    if ($m['name'] === null) {
+      continue;
+    }
+    $expand = fn($r) => $values[trim(substr($r, 1), '{}')] ?? '';
+    $values[$m['name']] = preg_replace_callback("~'[^']*'|\"$double*+\"|$escape|$ref~", function ($part) use ($expand, $escape, $ref) {
+      $v = $part[0];
+      if ($v[0] === "'") {
+        return substr($v, 1, -1);
+      }
+      if ($v[0] === '"') {
+        return preg_replace_callback("~$escape|$ref~", function ($m) use ($expand) {
+          $v = $m[0];
+          if ($v[0] === '$') {
+            return $expand($v);
+          }
+          return $v[1] === "\n" ? '' : (str_contains('"\\' . '$' . chr(96), $v[1]) ? $v[1] : $v);
+        }, substr($v, 1, -1));
+      }
+      return $v[0] === '$' ? $expand($v) : ($v[1] === "\n" ? '' : $v[1]);
+    }, $m['value']);
+  }
+  $names = array_merge(CONF_VARS, ['MODE_AUTO', 'NFQUEUE_NUM', 'USER']);
+  return array_replace(array_fill_keys($names, ''), array_intersect_key($values, array_fill_keys($names, true)));
 }
 
 // Names the profiles pass as values (blob=…, seqovl_pattern=…) — to tell a declared blob that nothing uses.

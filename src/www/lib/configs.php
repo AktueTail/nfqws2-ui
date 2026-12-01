@@ -13,44 +13,25 @@ const CFG_HOSTS_MAX = 15;
 const CFG_MIN_FREE_MB = 20;  // меньше свободной памяти — второй nfqws2 с полным конфигом не запускаем
 const CFG_FILE = TEST_DIR . '/cfg.json';
 
-// null — текст безопасно читать оболочкой; иначе причина отказа
-function cfgUnsafe(string $text): ?string
-{
-  $re = '/^[ \t]*[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|\'[^\']*\'|[^\s"\'#;&|<>]*)[ \t]*(?:#[^\n]*)?$/m';
-  preg_match_all($re, $text, $m);
-  foreach ($m[0] as $a) {
-    if (str_contains($a, '`') || str_contains($a, '$(')) {
-      return 'в значении переменной есть подстановка команды (` или $(…)) — такой конфиг выполнял бы команды на роутере';
-    }
-  }
-  foreach (explode("\n", preg_replace($re, '', $text)) as $line) {
-    $line = trim($line);
-    if ($line !== '' && $line[0] !== '#') {
-      return 'кроме переменных в нём есть команды (' . cutText($line, 60) . ') — такой конфиг выполнял бы их на роутере';
-    }
-  }
-  return null;
-}
-
 function cutText(string $s, int $n): string
 {
   return strlen($s) > $n ? preg_replace('/[\x80-\xBF]+$/', '', substr($s, 0, $n)) . '…' : $s;
 }
 
 // Чужой конфиг → текст под этот роутер, аргументы для проверочного nfqws2 и профили. Ошибки — в skip
-function cfgPrepare(string $name, string $text, int $k, bool $mine = false): array
+function cfgPrepare(string $name, string $text, int $k): array
 {
   $c = ['name' => $name, 'skip' => null, 'changes' => [], 'missing' => [], 'warnings' => 0];
   $text = normalizeText($text);
-  if (!$mine && ($why = cfgUnsafe($text)) !== null) {
-    return ['skip' => "Не проверяется: $why."] + $c;
-  }
   $ad = adaptConf($text);
   $text = $ad['text'];
   $c['changes'] = $ad['changes'];
   $c['text'] = $text;
   $raw = confRawVars($text);
   $lint = lintConf($raw, $text);
+  if (!$lint['dry_run']) {
+    return ['skip' => $lint['issues'][0]['msg']] + $c;
+  }
   foreach ($lint['issues'] as $x) {
     if (preg_match('/^Файла (?:блоба )?нет: (\S+)/u', $x['msg'], $mm)) {
       $c['missing'][] = $mm[1];
@@ -69,10 +50,10 @@ function cfgPrepare(string $name, string $text, int $k, bool $mine = false): arr
       $clean = editTokenInText($clean, $v, $t, null);
     }
   }
-  $tmp = tempnam('/tmp', 'nfqcfg');
-  file_put_contents($tmp, $clean);
-  $exp = confValues($tmp);
-  unlink($tmp);
+  $exp = confParse($clean);
+  if ($exp === null) {
+    return ['skip' => 'После удаления комментариев не удалось прочитать присваивания'] + $c;
+  }
   $c['profiles'] = array_values(array_column(expectedProfiles($exp), 'tokens'));
   if (!$c['profiles']) {
     return ['skip' => 'В конфиге нет ни одного профиля'] + $c;
@@ -201,7 +182,7 @@ function cfgJob(array $job, array &$status, ?array &$nfq, string $iface): void
   $status['phase'] = 'check';
   testRules('queue', $iface);
   foreach ($job['configs'] as $k => $cfg) {
-    $c = cfgPrepare($cfg['name'], $cfg['text'], $k, !empty($cfg['mine'])) + ['mine' => !empty($cfg['mine'])];
+    $c = cfgPrepare($cfg['name'], $cfg['text'], $k) + ['mine' => !empty($cfg['mine'])];
     if ($stop()) {
       $status['state'] = 'stopped';
       break;

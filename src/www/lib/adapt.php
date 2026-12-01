@@ -210,7 +210,7 @@ function adaptConf(string $text): array
   return ['text' => normalizeText($text), 'changes' => $changes, 'from' => array_keys($from), 'added' => $added];
 }
 
-function lintConf(array $raw, string $text): array
+function lintConf(array $raw, string $text, bool $checkBinary = true): array
 {
   $issues = [];
   // $at — where a whole-config note points in the text ({var, tok}): the note itself stays without var, so its
@@ -224,20 +224,11 @@ function lintConf(array $raw, string $text): array
     $issues[] = ['var' => $var, 'tok' => $tok, 'level' => $level, 'msg' => $msg] + ($fix ? ['fix' => $fix] : []) + ($at ? ['at' => $at] : []);
   };
 
-  $tmp = tempnam('/tmp', 'nfqlint');
-  file_put_contents($tmp, $text);
-  exec('sh -n ' . escapeshellarg($tmp) . ' 2>&1', $shOut, $rc);
-  // a shell without «-n» (Keenetic firmware's /bin/sh: «Invalid option "-n"») cannot check: no word on the config
-  if ($rc !== 0 && preg_match('/(invalid|illegal|unknown) option\W+-?n\b/i', implode(' ', $shOut))) {
-    $rc = 0;
-  }
-  if ($rc !== 0) {
-    unlink($tmp);
-    $add(null, null, 'error', 'Ошибка синтаксиса конфига: ' . preg_replace('#^/tmp/\S+: #', '', implode(' ', $shOut)));
+  $exp = confParse($text, $errorLine);
+  if ($exp === null) {
+    $add(null, null, 'error', "Строка $errorLine: здесь можно проверить только присваивания переменных и комментарии.");
     return ['issues' => $issues, 'dry_run' => null];
   }
-  $exp = confValues($tmp);
-  unlink($tmp);
 
   // Переменная присвоена несколько раз (VAR="$VAR --new …"): nfqws2 получит всё, а интерфейс видит и меняет
   // только последнее присваивание — кнопки, меняющие её, откажут, чтобы не потерять остальные части
@@ -590,6 +581,10 @@ function lintConf(array $raw, string $text): array
       ['op' => 'set_var', 'var' => 'IPV6_ENABLED', 'value' => '1', 'label' => 'Включить IPv6']);
   }
 
+  // nfqws2 при разборе аргументов может открыть файлы на запись. В редакторе проверяем текст до сохранения.
+  if (!$checkBinary) {
+    return ['issues' => $issues, 'dry_run' => null];
+  }
   // Окончательная проверка — самим nfqws2
   $dry = dryRun($exp);
   if (!$dry['ok']) {
