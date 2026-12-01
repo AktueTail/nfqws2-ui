@@ -231,13 +231,15 @@ $life = sessionLife();
 ini_set('session.save_path', SESS_DIR);
 ini_set('session.use_strict_mode', '1');
 ini_set('session.gc_maxlifetime', (string)$life);
-session_set_cookie_params(['lifetime' => $life, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+$https = strtolower((string)($_SERVER['HTTPS'] ?? getenv('HTTPS')));
+$cookie = ['path' => '/', 'secure' => in_array($https, ['on', '1'], true), 'httponly' => true, 'samesite' => 'Strict'];
+session_set_cookie_params(['lifetime' => $life] + $cookie);
 session_start();
 $authed = !authEnabled() || !empty($_SESSION['auth']);
 // cookie продлеваем, пока интерфейсом пользуются: иначе он истёк бы через срок от входа, а не от последнего действия
 if ($authed && authEnabled() && time() - ($_SESSION['ck'] ?? 0) > min(3600, intdiv($life, 10))) {
   $_SESSION['ck'] = time();
-  setcookie(session_name(), session_id(), ['expires' => time() + $life, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+  setcookie(session_name(), session_id(), ['expires' => time() + $life] + $cookie);
 }
 
 // Скачивание архива: GET api.php?download=current|<id снимка>

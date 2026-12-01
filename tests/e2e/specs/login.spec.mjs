@@ -23,6 +23,7 @@ base('неизвестный идентификатор сеанса замен�
   const session = (await context.cookies()).find((c) => c.name === 'PHPSESSID');
   expect(session?.value).toBeTruthy();
   expect(session.value).not.toBe(unknown);
+  expect(session.secure).toBe(new URL(baseURL).protocol === 'https:');
 });
 
 base('неверный пароль — ошибка на форме', async ({ page, baseURL }, info) => {
