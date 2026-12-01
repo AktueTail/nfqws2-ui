@@ -39,6 +39,23 @@ try {
   if (file_get_contents(CONF_FILE) !== "TCP_PORTS=443\n" || !is_file(LISTS_DIR . '/extra.list')) {
     throw new RuntimeException('Неудачное восстановление изменило действующие файлы');
   }
+  mkdir(UI_CONF_DIR, 0700, true);
+  file_put_contents(UI_SETTINGS, '{"provider":"first"}');
+  $large = LISTS_DIR . '/large.list';
+  file_put_contents($large, str_repeat("example.org\n", 180000));
+  $legacy = ['files' => [substr(CONF_FILE, 1) => md5_file(CONF_FILE)]];
+  $cur = snapHashes();
+  if (snapDiff($legacy, $cur) !== null || snapDiff($legacy, [substr(CONF_FILE, 1) => 'updated']) !== [substr(CONF_FILE, 1)]) {
+    throw new RuntimeException('Старый снимок должен показывать известные отличия');
+  }
+  $snapshot = snapshotCreate('тест', false);
+  file_put_contents(UI_SETTINGS, '{"provider":"second"}');
+  $settingsChanged = snapshotCreate('тест');
+  file_put_contents($large, "extra.example\n", FILE_APPEND);
+  $largeChanged = snapshotCreate('тест');
+  if (!$snapshot || !$settingsChanged || !$largeChanged || snapshotCreate('тест') !== null) {
+    throw new RuntimeException('Снимки должны учитывать настройки и большие списки');
+  }
   rmdir(LISTS_DIR . '/conflict.list');
   restoreArchive($archive, 'тест', false, [], true);
   if (file_get_contents(CONF_FILE) !== "TCP_PORTS=80,443\n" || is_file(LISTS_DIR . '/extra.list')
