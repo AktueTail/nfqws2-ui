@@ -13,7 +13,7 @@ const YT_GOOD = 3;
 const YT_PROFILE = 'YouTube-узлы';
 const YT_CONTROL = ['77.88.8.8', '77.88.8.1', '8.8.8.8', '1.1.1.1'];
 const YT_TCP_BATCH = 12;
-define('YT_FILE', UI_CONF_DIR . '/youtube.json');
+define('YT_FILE', UI_STATE_DIR . '/youtube.json');
 define('YT_LIST', LISTS_DIR . '/youtube-nodes.list');
 
 function ytCandidates(): array

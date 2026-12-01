@@ -2,6 +2,7 @@
 // Server section: snapshots, copies on a NAS, change history.
 // Loaded by api.php (see LIB there), never opened directly.
 defined('API_FILE') || exit;
+require_once __DIR__ . '/storage.php';
 
 // ================= сохранность: снимки и история изменений =================
 //
@@ -65,7 +66,9 @@ function seenInfo(): array
     // это обновление с версии без меток, 1.8.0 или раньше; иначе — новая установка, и новым ничего не считается
     $used = array_filter(['settings.json', 'update.json', 'monitor.json', 'picks.json'], fn($f) => is_file(UI_CONF_DIR . "/$f"));
     $s['seen'] = ['since' => $used ? '1.8.0' : UI_VERSION, 'open' => [], 'told' => $used ? '' : UI_VERSION];
-    saveUiSettings($s);
+    if (!storageStrict()) {
+      saveUiSettings($s);
+    }
   }
   return $s['seen'] + ['since' => UI_VERSION, 'open' => [], 'told' => ''];
 }
@@ -143,6 +146,9 @@ function refreshItems(string $group, array $items, ?array $results = null): arra
 
 function saveUiSettings(array $s): void
 {
+  if (storageStrict()) {
+    fail(storageReadOnlyText(), 403);
+  }
   @mkdir(UI_CONF_DIR, 0755, true);
   putSafe(UI_SETTINGS, json_encode($s, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
 }
@@ -230,12 +236,34 @@ function snapPaths(): array
   return array_values(array_filter($p, fn($x) => file_exists('/' . $x)));
 }
 
+function snapTar(string $file, array $paths): bool
+{
+  $cmd = 'tar -czf ' . escapeshellarg($file) . ' -C / ' . implode(' ', array_map('escapeshellarg', $paths));
+  // Cap the output even if a source file grows while tar is reading it (ulimit uses 512-byte blocks in ash).
+  if (storageStrict()) {
+    $cmd = 'ulimit -c 0 && ulimit -f ' . intdiv(STORAGE_ARCHIVE_LIMIT, 512) . ' && ' . $cmd;
+  }
+  exec('(' . $cmd . ') 2>&1', $out, $rc);
+  $size = (int)@filesize($file);
+  return $rc === 0 && $size > 0 && (!storageStrict() || $size <= STORAGE_ARCHIVE_LIMIT);
+}
+
 // Создаёт снимок. $ifChanged — не создавать, если с прошлого снимка ничего не поменялось
 function snapshotCreate(string $reason, bool $ifChanged = true, string $note = ''): ?array
 {
   @mkdir(SNAP_DIR, 0700, true);
+  $lock = storageStrict() ? snapLock() : false;
+  if (storageStrict() && (!$lock || !storageFits(SNAP_DIR, STORAGE_ARCHIVE_LIMIT + 262144, STORAGE_SNAPSHOT_LIMIT))) {
+    return null;
+  }
   $idx = snapIndex();
   $hashes = snapHashes();
+  if (storageStrict()) {
+    if (strlen(json_encode($hashes)) > 131072) {
+      return null;
+    }
+    $note = substr($note, 0, 1000);
+  }
   // full — снимок с конфигом и списками; на Keenetic до 1.15.4 в снимки попадали только настройки интерфейса
   if ($ifChanged && $idx && (end($idx)['hash_version'] ?? 0) === SNAP_HASH_VERSION && end($idx)['files'] === $hashes) {
     return null;
@@ -245,9 +273,7 @@ function snapshotCreate(string $reason, bool $ifChanged = true, string $note = '
   if ($tmp === false) {
     return null;
   }
-  exec('tar -czf ' . escapeshellarg($tmp) . ' -C / ' . implode(' ', array_map('escapeshellarg', $paths)) . ' 2>&1', $out, $rc);
-  $lock = $rc === 0 && filesize($tmp) > 0 ? snapLock() : false;
-  if (!$lock) {
+  if (!snapTar($tmp, $paths) || !($lock = $lock ?: snapLock())) {
     @unlink($tmp);
     return null;
   }
@@ -349,7 +375,7 @@ function snapPrune(array &$idx): void
 // снимки в одной папке — ни оболочки, ни удаления, ни перезаписи. Скрипт той стороны — remoteScript().
 
 define('REMOTE_KEY', UI_CONF_DIR . '/remote_key');
-define('REMOTE_STATE', UI_CONF_DIR . '/remote.json');
+define('REMOTE_STATE', UI_STATE_DIR . '/remote.json');
 
 function remoteCfg(): array
 {
@@ -439,7 +465,7 @@ function remoteTool(): ?string
 function remoteOn(): bool
 {
   $c = remoteCfg();
-  return !empty($c['enabled']) && $c['host'] !== '' && $c['user'] !== '' && is_file(REMOTE_KEY);
+  return !storageStrict() && !empty($c['enabled']) && $c['host'] !== '' && $c['user'] !== '' && is_file(REMOTE_KEY);
 }
 
 function remotePubKey(): string
@@ -947,20 +973,40 @@ function lineDelta(string $a, string $b): array
 function historyScan(string $source, string $note = ''): int
 {
   @mkdir(HIST_DIR, 0700, true);
+  if (storageStrict()) {
+    $lock = @fopen(HIST_DIR . '/.lock', 'ce');
+    if (!$lock || !flock($lock, LOCK_EX)) {
+      return 0;
+    }
+  }
   $state = histState();
   $cur = [];
   foreach (trackedFiles() as $f) {
-    $cur[$f] = md5_file($f);
+    if (!storageStrict() || filesize($f) <= STORAGE_ARCHIVE_LIMIT) {
+      $cur[$f] = md5_file($f);
+    }
   }
   if ($state === $cur) {
     return 0;
+  }
+  $data = json_encode($cur, JSON_UNESCAPED_SLASHES);
+  if (storageStrict()) {
+    // Leave room for complete file versions and log entries before advancing the tracked state.
+    $need = strlen($data) + 4096;
+    foreach (array_diff_assoc($cur, $state ?? []) as $f => $h) {
+      $need += (int)@filesize($f) + 4096 + 65536;
+    }
+    $need += count(array_diff_key($state ?? [], $cur)) * 65536;
+    if (!storageFits(HIST_DIR, $need, STORAGE_HISTORY_LIMIT)) {
+      return 0;
+    }
   }
   if ($state === null) {
     // Первый запуск: запоминаем текущие версии как исходные
     foreach ($cur as $f => $h) {
       histObjPut(file_get_contents($f));
     }
-    file_put_contents(HIST_DIR . '/state.json', json_encode($cur, JSON_UNESCAPED_SLASHES));
+    file_put_contents(HIST_DIR . '/state.json', $data);
     histAppend(['file' => '*', 'source' => 'интерфейс', 'note' => 'История изменений начата', 'from' => null, 'to' => null]);
     return 0;
   }
@@ -993,7 +1039,7 @@ function historyScan(string $source, string $note = ''): int
       'n_added' => count($added), 'n_removed' => count($removed)]);
     $n++;
   }
-  file_put_contents(HIST_DIR . '/state.json', json_encode($cur, JSON_UNESCAPED_SLASHES));
+  file_put_contents(HIST_DIR . '/state.json', $data);
   return $n;
 }
 
@@ -1004,7 +1050,15 @@ function histAppend(array $e): void
   if (!empty($GLOBALS['UNDO_OF'])) {
     $e['undo_of'] = $GLOBALS['UNDO_OF'];
   }
-  file_put_contents(HIST_DIR . '/log.jsonl', json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
+  if (storageStrict()) {
+    foreach (['added', 'removed'] as $side) {
+      if (isset($e[$side])) {
+        $e[$side] = array_map(fn($line) => substr($line, 0, 256), $e[$side]);
+      }
+    }
+  }
+  $line = json_encode($e, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+  file_put_contents(HIST_DIR . '/log.jsonl', $line, FILE_APPEND | LOCK_EX);
 }
 
 // Для журнала и Undo читаем последние строки первыми, не загружая весь файл.

@@ -8,6 +8,7 @@ define('LISTS_DIR', CONF_DIR . '/lists');
 define('SNAP_DIR', CONF_DIR . '/.snapshots');
 define('HIST_DIR', CONF_DIR . '/.history');
 define('UI_CONF_DIR', ROOT . '/etc/nfqws-ui');
+define('UI_STATE_DIR', UI_CONF_DIR);
 define('UI_SETTINGS', UI_CONF_DIR . '/settings.json');
 const REQUEST_BATCH = 'test';
 function ldate(string $fmt): string { return date($fmt); }

@@ -485,8 +485,8 @@ update() {
 		want=$(latest_version)
 		[ -n "$want" ] || die "не удалось узнать последнюю версию: нет доступа к api.github.com или у репозитория нет публичных релизов"
 		say "Последняя:   $want"
-		# интерфейс хранит свой ответ GitHub — помечаем его устаревшим, чтобы он перепроверил и показал то же, что консоль
-		[ -f "$CONF_DIR/update.json" ] && sed -i 's/"checked":[0-9]*/"checked":0/' "$CONF_DIR/update.json" 2>/dev/null
+		# Следующая проверка панели заново прочитает сведения о выпуске.
+		rm -f /tmp/nfqws-ui-storage/update.json
 		if ! ver_gt "$want" "$VERSION" && [ -z "$force" ]; then
 			say "Обновление не нужно."
 			return 0
@@ -516,6 +516,7 @@ usage() {
 	nfqws-ui-setup $VERSION — настройка веб-сервера для nfqws2-ui
 
 	  nfqws-ui-setup status               адреса и текущие настройки
+	  nfqws-ui-setup storage [MODE]       показать или сменить режим (persistent, ram, ram-only)
 	  nfqws-ui-setup port N               перенести интерфейс на порт N (по умолчанию $DEF_PORT)
 	  nfqws-ui-setup https on [N]         включить HTTPS на порту N (по умолчанию $DEF_HTTPS_PORT),
 	      [--cert FILE --key FILE]        свой сертификат вместо самоподписанного
@@ -546,7 +547,20 @@ load
 cmd=$1
 [ $# -gt 0 ] && shift
 
+if [ "$(cat "$R/etc/nfqws-ui/storage-mode" 2>/dev/null)" = ram-only ]; then
+	case "$cmd" in
+	port | https | takeover | auth | cron | adopt | update | upgrade)
+		die 'режим ram-only; для постоянных изменений выполните nfqws-ui storage ram'
+		;;
+	apply) exit 0 ;;   # post-install: keep the existing web and cron setup
+	esac
+fi
+
 case "$cmd" in
+storage)
+	[ "$#" -le 1 ] || die 'использование: nfqws-ui storage [persistent|ram|ram-only]'
+	exec env -i PATH="$JOB_PATH" NFQWS_UI_CLI=storage NFQWS_UI_STORAGE="$1" "$PHP" -q -f "$WWW/api.php"
+	;;
 status | '')
 	status
 	;;

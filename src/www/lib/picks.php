@@ -11,7 +11,7 @@ const PICKS_OTHER = 5;       // сколько чужих находок про�
 
 function picksLoad(): array
 {
-  $f = UI_CONF_DIR . '/picks.json';
+  $f = UI_STATE_DIR . '/picks.json';
   if (is_file($f)) {
     $raw = (string)@file_get_contents($f);
     $d = json_decode($raw, true);
@@ -21,13 +21,13 @@ function picksLoad(): array
     return is_array($d) ? $d : [];
   }
   // записи прежней короткой истории — без подробностей
-  return json_decode((string)@file_get_contents(UI_CONF_DIR . '/tests.json'), true) ?: [];
+  return json_decode((string)@file_get_contents(UI_STATE_DIR . '/tests.json'), true) ?: [];
 }
 
 function picksSave(array $items): void
 {
-  @mkdir(UI_CONF_DIR, 0755, true);
-  $f = UI_CONF_DIR . '/picks.json';
+  @mkdir(UI_STATE_DIR, 0755, true);
+  $f = UI_STATE_DIR . '/picks.json';
   $json = json_encode(array_values($items), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   if ($json === false) {
     return;

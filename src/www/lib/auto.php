@@ -7,7 +7,7 @@ defined('API_FILE') || exit;
 // Работает из прохода cron (раз в 10 минут). За проход — один сайт; найденное либо предлагается кнопкой,
 // либо (режим «применять самому») ставится отдельным профилем только для этого сайта с проверкой и откатом.
 
-define('AUTO_FILE', UI_CONF_DIR . '/auto.json');
+define('AUTO_FILE', UI_STATE_DIR . '/auto.json');
 
 function autoData(): array
 {
@@ -17,7 +17,7 @@ function autoData(): array
 
 function autoSave(array $d): void
 {
-  @mkdir(UI_CONF_DIR, 0755, true);
+  @mkdir(UI_STATE_DIR, 0755, true);
   $d['log'] = array_slice($d['log'], 0, 60);
   $json = json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   if ($json !== false) {

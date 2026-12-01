@@ -2,6 +2,7 @@
 define('API_FILE', __FILE__);
 define('CACHE_DIR', sys_get_temp_dir() . '/nfqws-ui-refresh-test-' . bin2hex(random_bytes(6)));
 define('UI_CONF_DIR', CACHE_DIR);
+define('UI_STATE_DIR', UI_CONF_DIR);
 require __DIR__ . '/../../src/www/lib/snapshots.php';
 
 mkdir(CACHE_DIR, 0700);

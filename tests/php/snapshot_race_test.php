@@ -6,6 +6,7 @@ define('CONF_DIR', ROOT . '/etc/nfqws2');
 define('CONF_FILE', CONF_DIR . '/nfqws2.conf');
 define('LISTS_DIR', CONF_DIR . '/lists');
 define('UI_CONF_DIR', ROOT . '/etc/nfqws-ui');
+define('UI_STATE_DIR', UI_CONF_DIR);
 define('UI_SETTINGS', UI_CONF_DIR . '/settings.json');
 define('SNAP_DIR', CONF_DIR . '/.snapshots');
 function ldate(string $fmt): string { return '20261201-120000'; }

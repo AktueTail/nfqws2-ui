@@ -13,7 +13,7 @@ const VOICE_TCP_HOST = 'discord.media';
 const VOICE_TCP_SNI = 'frankfurt1.discord.media';
 const VOICE_TCP_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
 const VOICE_QUIC_NAMES = ['rutube.ru', 'lemana.pro', 'vk.com', 'ya.ru'];
-define('VOICE_FILE', UI_CONF_DIR . '/voice.json');
+define('VOICE_FILE', UI_STATE_DIR . '/voice.json');
 
 function voiceFilter(int $port): array
 {

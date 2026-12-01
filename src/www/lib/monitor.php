@@ -7,7 +7,7 @@ defined('API_FILE') || exit;
 // Раз в interval минут (по cron-сканированию) открывает сайты с роутера и хранит последние 96 результатов.
 // При смене состояния отправляет сообщение в Telegram, если задан бот.
 
-define('MONITOR_FILE', UI_CONF_DIR . '/monitor.json');
+define('MONITOR_FILE', UI_STATE_DIR . '/monitor.json');
 
 function monitorData(): array
 {
@@ -41,7 +41,7 @@ function monitorRun(bool $force, ?array $only = null): ?array
   if ($only === null) {
     $data['last'] = time();   // ручная проверка отдельных сайтов не сдвигает расписание
   }
-  @mkdir(UI_CONF_DIR, 0755, true);
+  @mkdir(UI_STATE_DIR, 0755, true);
   putSafe(MONITOR_FILE, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
   if ($changes) {
     notifyTelegram("nfqws2 на роутере:\n" . implode("\n", $changes));
@@ -51,7 +51,7 @@ function monitorRun(bool $force, ?array $only = null): ?array
 
 // Неотправленные уведомления и журнал отправок. Telegram бывает недоступен (туннель упал, адрес закрыт) —
 // тогда сообщение ждёт в очереди и уходит со следующим проходом cron, но не позже чем через сутки
-define('NOTIFY_FILE', UI_CONF_DIR . '/notify.json');
+define('NOTIFY_FILE', UI_STATE_DIR . '/notify.json');
 define('NOTIFY_KEEP', 86400);
 
 function notifyData(): array
@@ -113,7 +113,7 @@ function notifyFlush(?array $d = null): ?string
     }
   }
   $d['log'] = array_slice($d['log'], -30);
-  @mkdir(UI_CONF_DIR, 0755, true);
+  @mkdir(UI_STATE_DIR, 0755, true);
   putSafe(NOTIFY_FILE, json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
   return $err;
 }

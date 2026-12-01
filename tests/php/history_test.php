@@ -4,6 +4,7 @@ ini_set('memory_limit', '24M');
 define('API_FILE', __FILE__);
 define('HIST_DIR', sys_get_temp_dir() . '/nfqws-ui-history-test-' . bin2hex(random_bytes(6)));
 define('UI_CONF_DIR', HIST_DIR);
+define('UI_STATE_DIR', UI_CONF_DIR);
 require __DIR__ . '/../../src/www/lib/snapshots.php';
 require __DIR__ . '/../../src/www/lib/fixes.php';
 

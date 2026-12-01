@@ -18,6 +18,10 @@ function tokens(string $s): array
 function confValues(): array
 {
   $names = array_merge(CONF_VARS, ['MODE_AUTO', 'NFQUEUE_NUM', 'USER']);
+  if (defined('STORAGE_MODE') && STORAGE_MODE === 'ram-only') {
+    $defaults = array_fill_keys($names, '');
+    return array_intersect_key(confParse((string)@file_get_contents(CONF_FILE)) ?? [], $defaults) + $defaults;
+  }
   $cmd = '. ' . escapeshellarg(CONF_FILE) . ' >/dev/null 2>&1; for v in '
     . implode(' ', array_map(fn($n) => "\"\$$n\"", $names)) . "; do printf '%s\\001' \"\$v\"; done";
   $vals = explode("\x01", shell_exec('sh -c ' . escapeshellarg($cmd)) ?? '');

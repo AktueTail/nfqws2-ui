@@ -14,6 +14,9 @@ const LEARN_HALF_PHP = 604800;   // = LEARN_HALF in the module: what the page sh
 function learnFile(): ?string
 {
   $t = @filemtime(LEARN_TMP) ?: 0;
+  if (STORAGE_MODE !== 'persistent' && is_file(LEARN_TMP)) {
+    return LEARN_TMP;
+  }
   $k = @filemtime(LEARN_KEEP) ?: 0;
   return $t || $k ? ($t >= $k ? LEARN_TMP : LEARN_KEEP) : null;
 }
@@ -22,10 +25,13 @@ function learnFile(): ?string
 function learnRead(): array
 {
   $f = learnFile();
+  $forget = STORAGE_MODE !== 'persistent' && $f === LEARN_KEEP
+    ? array_fill_keys(@file(LEARN_FORGET, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], true) : [];
   $out = [];
   foreach ($f ? (@file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) : [] as $line) {
     $p = explode("\t", $line);
-    if (count($p) !== 6 || !ctype_digit_safe($p[3]) || !ctype_digit_safe($p[4])) {
+    if (count($p) !== 6 || !ctype_digit_safe($p[3]) || !ctype_digit_safe($p[4])
+      || isset($forget['*']) || isset($forget[$p[0] . "\t" . $p[1]])) {
       continue;
     }
     $stats = [];
@@ -133,17 +139,19 @@ function learnInfo(): array
   return ['items' => $items, 'updated' => $file ? filemtime($file) : null, 'module' => is_file(LUA_DIR . '/nfqws-ui.lua') || is_file(learnShipped())];
 }
 
-// Forget one host of one key, or everything: the module drops it from memory on its next minute; both files lose
-// the lines now, so the page shows it at once
+// The module drops these lines on its next pass. Until then the page hides them even when reading the flash seed.
 function learnForget(?string $key, ?string $host): void
 {
   $all = $key === null;
   if (!$all && (!preg_match('/^[\w.-]{1,64}$/', $key) || !preg_match('/^[\w.:-]{1,253}$/', (string)$host))) {
     fail('Неверная запись');
   }
-  file_put_contents(LEARN_FORGET, ($all ? '*' : "$key\t$host") . "\n", FILE_APPEND);
+  if (is_link(LEARN_FORGET) || is_link(LEARN_TMP)
+    || @file_put_contents(LEARN_FORGET, ($all ? '*' : "$key\t$host") . "\n", FILE_APPEND | LOCK_EX) === false) {
+    fail('Не удалось передать команду обучения', 500);
+  }
   @chmod(LEARN_FORGET, 0666);   // the module (user nobody) empties it after applying
-  foreach ([LEARN_TMP, LEARN_KEEP] as $f) {
+  foreach (STORAGE_MODE === 'persistent' ? [LEARN_TMP, LEARN_KEEP] : [LEARN_TMP] as $f) {
     if (!is_file($f)) {
       continue;
     }
@@ -265,7 +273,7 @@ function learnTmpOk(): bool
 
 function learnKeep(): void
 {
-  if (is_file(LEARN_TMP) && (@filemtime(LEARN_TMP) > (@filemtime(LEARN_KEEP) ?: 0))
+  if (STORAGE_MODE === 'persistent' && is_file(LEARN_TMP) && (@filemtime(LEARN_TMP) > (@filemtime(LEARN_KEEP) ?: 0))
     && hash_file('sha256', LEARN_TMP) !== @hash_file('sha256', LEARN_KEEP)) {
     @copy(LEARN_TMP, LEARN_KEEP . '.new') && @chmod(LEARN_KEEP . '.new', 0644) && @rename(LEARN_KEEP . '.new', LEARN_KEEP);
   }

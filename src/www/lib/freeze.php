@@ -50,7 +50,7 @@ const FREEZE_TEMPLATES = [
 ];
 const FREEZE_LIMIT = 900;   // секунд на подбор имён всех сетей
 const FREEZE_NET_LIMIT = 150;   // и на одну сеть
-define('FREEZE_FILE', UI_CONF_DIR . '/freeze.json');
+define('FREEZE_FILE', UI_STATE_DIR . '/freeze.json');
 
 function freezeJob(array $job, array &$status, ?array &$nfq, string $iface, array $baseArgs): void
 {

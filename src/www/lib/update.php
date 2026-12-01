@@ -2,6 +2,7 @@
 // Server section: updating the interface and nfqws2, nfqws2 logs.
 // Loaded by api.php (see LIB there), never opened directly.
 defined('API_FILE') || exit;
+require_once __DIR__ . '/storage.php';
 
 // ================= обновление интерфейса =================
 // Проверка — по последнему релизу на GitHub, не чаще раза в 12 часов (кнопка «Проверить» — сразу).
@@ -9,13 +10,19 @@ defined('API_FILE') || exit;
 // перезапускается, и запрос, который его запустил, обрывается.
 
 const REPO_URL = 'https://github.com/zemidala/nfqws2-ui';
-define('UPDATE_FILE', UI_CONF_DIR . '/update.json');
+const UPDATE_FILE = STORAGE_TMP . '/update.json';
 const UPDATE_LOG = '/tmp/nfqws-ui-update.log';
 define('SETUP_BIN', ROOT ? '/opt/sbin/nfqws-ui-setup' : '/usr/sbin/nfqws-ui-setup');
 
+function updateCache(): array
+{
+  return json_decode((string)@file_get_contents(UPDATE_FILE), true)
+    ?: ['checked' => 0] + (json_decode((string)@file_get_contents(UI_CONF_DIR . '/update.json'), true) ?: []);
+}
+
 function updateInfo(): array
 {
-  $u = json_decode((string)@file_get_contents(UPDATE_FILE), true) ?: [];
+  $u = updateCache();
   $latest = $u['latest'] ?? null;
   return ['current' => UI_VERSION, 'latest' => $latest, 'available' => $latest !== null && version_compare($latest, UI_VERSION, '>'),
     'notes' => $u['notes'] ?? '', 'url' => $u['url'] ?? REPO_URL . '/releases', 'checked' => $u['checked'] ?? 0, 'error' => $u['error'] ?? null,
@@ -47,11 +54,11 @@ function updateCheck(bool $force): array
     // его выбирают соседи); версию и описание берём из файлов релиза — на них лимита нет
     $save += $fb;
   } else {
-    $old = json_decode((string)@file_get_contents(UPDATE_FILE), true) ?: [];
+    $old = updateCache();
     $save += array_intersect_key($old, array_flip(['latest', 'notes', 'url']))
       + ['error' => $err ?: ($code === 404 ? 'релизов не найдено' : "GitHub ответил $code")];
   }
-  @file_put_contents(UPDATE_FILE, json_encode($save, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+  putSafe(UPDATE_FILE, json_encode($save, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
   return updateInfo();
 }
 
@@ -128,11 +135,15 @@ function updateStart(string $version): void
 const NFQ_REPO = 'nfqws/nfqws2-keenetic';
 const NFQ_FEED = 'https://nfqws.github.io/nfqws2-keenetic/';
 define('NFQ_UPDATE_FILE', UI_CONF_DIR . '/nfq-update.json');
+const NFQ_UPDATE_CACHE = STORAGE_TMP . '/nfq-update.json';
 const NFQ_UPDATE_LOG = '/tmp/nfqws-ui-nfq-update.log';
 
 function nfqUpdData(): array
 {
-  return json_decode((string)@file_get_contents(NFQ_UPDATE_FILE), true) ?: [];
+  $saved = json_decode((string)@file_get_contents(NFQ_UPDATE_FILE), true) ?: [];
+  $cache = json_decode((string)@file_get_contents(NFQ_UPDATE_CACHE), true);
+  return is_array($cache) ? $cache + array_intersect_key($saved, ['job' => true, 'result' => true])
+    : ['checked' => 0] + $saved;
 }
 
 function nfqUpdSave(array $d): void
@@ -224,7 +235,8 @@ function nfqUpdateCheck(bool $force): array
   } else {
     $d['error'] = $err ?: "GitHub ответил $code";
   }
-  nfqUpdSave($d);
+  unset($d['job'], $d['result']);
+  putSafe(NFQ_UPDATE_CACHE, json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
   return nfqUpdateInfo();
 }
 

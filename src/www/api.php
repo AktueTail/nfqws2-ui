@@ -9,11 +9,6 @@ ini_set('memory_limit', '64M');
 const PHP_LOG = '/tmp/nfqws-ui-php.log';
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
-ini_set('error_log', PHP_LOG);
-if (@filesize(PHP_LOG) > 262144) {
-  @file_put_contents(PHP_LOG, substr((string)@file_get_contents(PHP_LOG), -65536));
-}
-
 // Текст фатальной ошибки PHP, которой закончился запрос или задание; null — фатальной не было
 function fatalText(): ?string
 {
@@ -56,9 +51,41 @@ define('CONF_FILE', ROOT . '/etc/nfqws2/nfqws2.conf');
 define('CONF_DIR', ROOT . '/etc/nfqws2');
 define('LISTS_DIR', ROOT . '/etc/nfqws2/lists');
 define('LUA_DIR', ROOT . '/etc/nfqws2/lua');
-define('SNAP_DIR', ROOT . '/etc/nfqws2/.snapshots');
-define('HIST_DIR', ROOT . '/etc/nfqws2/.history');
 define('UI_CONF_DIR', ROOT . '/etc/nfqws-ui');
+define('API_FILE', __FILE__);
+require __DIR__ . '/lib/storage.php';
+$cli = isset($_SERVER['REQUEST_METHOD']) ? false : getenv('NFQWS_UI_CLI');
+$storageRequest = $cli === 'storage' ? (string)getenv('NFQWS_UI_STORAGE') : '';
+if ($cli === 'storage' && $storageRequest === '') {
+  echo storageMode() . "\n";
+  exit(0);
+}
+$storageError = $storageRequest === '' ? storageError(storageMode()) : null;
+if ($storageError === null) {
+  $storageLock = storageLock($storageRequest !== '');
+  if (!$storageLock) {
+    $storageError = 'Хранилище занято или недоступно. Повторите позже.';
+  }
+}
+define('STORAGE_MODE', storageMode());
+$storageError ??= $storageRequest === '' ? storageError(STORAGE_MODE) : null;
+if ($storageError !== null) {
+  if ($cli !== false) {
+    file_put_contents('php://stderr', "$storageError\n");
+    exit(1);
+  }
+  require __DIR__ . '/lib/core.php';
+  fail($storageError, 503);
+}
+
+define('UI_STATE_DIR', STORAGE_MODE === 'persistent' ? UI_CONF_DIR : STORAGE_TMP);
+define('SNAP_DIR', storageStrict() ? STORAGE_TMP . '/snapshots' : CONF_DIR . '/.snapshots');
+define('HIST_DIR', storageStrict() ? STORAGE_TMP . '/history' : CONF_DIR . '/.history');
+ini_set('error_log', PHP_LOG);
+if (@filesize(PHP_LOG) > 262144) {
+  @file_put_contents(PHP_LOG, substr((string)@file_get_contents(PHP_LOG), -65536));
+}
+
 define('UI_SETTINGS', UI_CONF_DIR . '/settings.json');
 define('UI_WEB', UI_CONF_DIR . '/web.json');   // порты и HTTPS — пишет nfqws-ui-setup
 define('WEB_CONF', ROOT . '/etc/nfqws_web.conf');   // настройка входа, общая с nfqws-keenetic-web
@@ -94,7 +121,6 @@ const CACHE_VER = 6;  // увеличить при изменении разбо
 
 // The server is split into sections in lib/ (one file each). They are loaded in this order: a later one may use
 // constants of an earlier one. API_FILE — this file: background jobs start it again (php-cgi -f API_FILE)
-define('API_FILE', __FILE__);
 const LIB = ['core', 'snapshots', 'service', 'conf', 'lists', 'check', 'devices', 'exclude', 'lint', 'adapt', 'listcheck', 'fixes', 'monitor', 'subs', 'tests', 'parallel', 'multi', 'configs', 'freeze', 'voice', 'youtube', 'picks', 'auto', 'refine', 'diag', 'dns', 'dnsx', 'dnsset', 'conns', 'pcap', 'offload', 'update', 'state', 'report', 'learn', 'share'];
 // Sections to load, in LIB order; null — all of them. Loaded once each
 function libLoad(?array $names = null): void
@@ -131,8 +157,19 @@ function uiCodeTime(): int
 // ================= запуск по расписанию =================
 // cron (ставит nfqws-ui-setup): NFQWS_UI_CLI=scan|daily php-cgi -q -f /www/nfqws-ui/api.php
 
-$cli = getenv('NFQWS_UI_CLI');
-if ($cli !== false && !isset($_SERVER['REQUEST_METHOD'])) {
+if ($cli !== false) {
+  if (storageStrict() && !in_array($cli, ['storage', 'scan', 'daily', 'dns', 'dnsx', 'conns'], true)) {
+    file_put_contents('php://stderr', storageReadOnlyText() . "\n");
+    exit(1);
+  }
+  if ($cli === 'storage') {
+    if ($storageRequest !== '' && ($error = storageSet($storageRequest)) !== null) {
+      file_put_contents('php://stderr', "$error\n");
+      exit(1);
+    }
+    echo storageMode() . "\n";
+    exit(0);
+  }
   if ($cli === 'test') {
     testJob();
     autoFinish();
@@ -189,15 +226,23 @@ if ($cli !== false && !isset($_SERVER['REQUEST_METHOD'])) {
     exit(0);
   }
   seenInfo();   // первым — как и в state()
-  pendingExpire(60);   // задание проверки после перезапуска могло погибнуть — откат не должен потеряться
-  devicesEnsure();     // nfqws2 restarted outside the interface or the router rebooted
-  interceptCron();     // jumps into the nfqws2 chains lost after a firewall rebuild — put back even with the page closed
+  if (!storageStrict()) {
+    pendingExpire(60);   // задание отката могло погибнуть
+  }
+  devicesEnsure();    // the saved device policy goes into the running firewall
+  if (!storageStrict()) {
+    interceptCron();
+  }
   policyProbeEnsure(null, true);
-  dnsSetExpire();
-  learnTmpOk();        // /tmp back to 1777 after an nfqws2 package install made it 0755 (the module could not write)
-  learnKeep();         // what «learn» learned: the /tmp copy next to nfqws2.conf, so it survives a reboot
+  if (!storageStrict()) {
+    dnsSetExpire();
+  }
+  learnTmpOk();
+  learnKeep();
   historyScan('auto');
-  nfqLogsTrim();
+  if (!storageStrict()) {
+    nfqLogsTrim();
+  }
   if ($cli === 'daily') {
     snapshotCreate('ежедневный', true);
     remotePush();   // раз в сутки — дослать то, что не ушло (NAS был выключен)
@@ -206,18 +251,22 @@ if ($cli !== false && !isset($_SERVER['REQUEST_METHOD'])) {
     exit(0);
   }
   monitorRun(false);
-  autoTick();
+  if (!storageStrict()) {
+    autoTick();
+  }
   notifyFlush();   // то, что не ушло в прошлые проходы
   // новая версия nfqws2: в сети не чаще раза в 12 ч (после ошибки — 10 мин); в каждом проходе, а не раз в сутки,
   // иначе после обновления интерфейса метка «↑» появлялась только наутро
   nfqUpdateCheck(false);
   if ($cli === 'daily') {
-    if (uiSettings()['subs']) {
+    if (!storageStrict() && uiSettings()['subs']) {
       subsRun();
     }
     updateCheck(false);
-    asnRun();
-    shareDaily();   // «help the base» (off by default): what learn learned well and «works» marks of base strategies
+    if (!storageStrict()) {
+      asnRun();
+      shareDaily();
+    }
   }
   exit(0);
 }
@@ -263,7 +312,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['download'])) {
   if ($id === 'current') {
     historyScan('auto');
     $file = tempnam('/tmp', 'nfqarch');
-    exec('tar -czf ' . escapeshellarg($file) . ' -C / ' . implode(' ', array_map('escapeshellarg', snapPaths())));
+    if ($file === false || !snapTar($file, snapPaths())) {
+      if ($file !== false) {
+        @unlink($file);
+      }
+      fail(storageStrict() ? 'Не удалось собрать архив в RAM (лимит 2 МБ).' : 'Не удалось собрать архив', 500);
+    }
     $name = 'nfqws2-' . ldate('Y-m-d-His') . '.tar.gz';
   } else {
     $file = snapArchive($id);
@@ -285,6 +339,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_GET['upload'] ?? '') ===
   session_write_close();
   if (!$authed) {
     fail('auth', 401);
+  }
+  if (storageStrict()) {
+    fail(storageReadOnlyText(), 403);
   }
   $f = $_FILES['archive'] ?? null;
   if (!$f || $f['error'] !== UPLOAD_ERR_OK || $f['size'] > 20 * 1048576) {
@@ -348,6 +405,19 @@ if (!$authed) {
   fail('auth', 401);
 }
 
+// An endpoint added later must opt in after its calls and background jobs have been checked.
+if (storageStrict() && !in_array($cmd, [
+  'state', 'check', 'probe', 'conf_get', 'conf_format', 'catalog', 'lint', 'lint_raw', 'list_get', 'list_lint',
+  'history', 'history_get', 'history_log', 'history_diff', 'initial_get', 'leftovers', 'pending_get',
+  'settings_get', 'snapshots', 'snapshot_create', 'snapshot_file', 'snapshot_delete', 'snapshot_pin',
+  'monitor_get', 'monitor_run', 'auto_get', 'tests_history', 'picks_delete', 'test_status',
+  'learn_get', 'learn_forget', 'asn_get', 'asn_lookup', 'dns_get', 'dns_start', 'dnsx_get', 'dnsx_start',
+  'dnsx_stop', 'dns_set_info', 'devices_get', 'conns_get', 'conns_devices', 'conns_start', 'conns_stop',
+  'update_check', 'update_status', 'nfq_update_check', 'nfq_update_status', 'sysinfo', 'doc', 'log',
+], true)) {
+  fail(storageReadOnlyText(), 403);
+}
+
 switch ($cmd) {
   case 'state':
     respond(state());
@@ -386,7 +456,7 @@ switch ($cmd) {
     if (!$r['ok'] && ($sp = dnsSpoof($host))) {
       $r['dns'] = $sp;
       $r['routes'] = checkRoutes(currentProfiles(), $host, $sp['real'], new ListCache());
-    } elseif (!$r['ok'] && $r['reason'] !== REASON_FREEZE && !str_contains((string)$r['reason'], 'DNS')) {
+    } elseif (!storageStrict() && !$r['ok'] && $r['reason'] !== REASON_FREEZE && !str_contains((string)$r['reason'], 'DNS')) {
       // не открылся через профиль — а мимо nfqws2? Тогда сайт не заблокирован, а профиль его ломает
       $ips = isIp($host) ? [$host] : (gethostbynamel($host) ?: []);
       $rt = matchRoute(currentProfiles(), $host, $ips, 'tcp', 443, 'tls', new ListCache());
@@ -797,7 +867,9 @@ switch ($cmd) {
 
   case 'pending_get':
     // Опрос плашки «проверяю сайты»: раньше раз в 3 с шёл полный state — самый тяжёлый запрос
-    pendingExpire(60);
+    if (!storageStrict()) {
+      pendingExpire(60);
+    }
     respond(['pending' => pendingView(), 'now' => time()]);
 
   case 'safe_confirm':
@@ -1244,7 +1316,7 @@ switch ($cmd) {
     historyScan('auto');
     $e = snapshotCreate('вручную', false, (string)($in['note'] ?? ''));
     if (!$e) {
-      fail('Не удалось создать снимок', 500);
+      fail(storageStrict() ? 'Не удалось создать снимок. Проверьте свободную память и лимиты: 2 МБ на архив, 8 МБ всего.' : 'Не удалось создать снимок', 500);
     }
     respond(['id' => $e['id']]);
 
@@ -1584,7 +1656,7 @@ switch ($cmd) {
     // Список удалили (на странице «Списки» или вручную) — запись о нём больше не нужна.
     $s = uiSettings();
     $keep = array_values(array_filter($s['asn'], fn($x) => is_file(LISTS_DIR . '/' . $x['list'])));
-    if (count($keep) !== count($s['asn'])) {
+    if (!storageStrict() && count($keep) !== count($s['asn'])) {
       $s['asn'] = $keep;
       saveUiSettings($s);
     }
@@ -1651,6 +1723,9 @@ switch ($cmd) {
   case 'dns_start':
     // own servers come with the start and are kept for the next checks (an empty list clears them)
     if (is_array($in['own'] ?? null)) {
+      if (storageStrict()) {
+        fail(storageReadOnlyText(), 403);
+      }
       $own = dnsOwnParse($in['own']);
       if (is_string($own)) {
         fail($own);

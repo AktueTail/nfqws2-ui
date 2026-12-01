@@ -109,7 +109,7 @@ function interceptHealState(): array
 function interceptHeal(): bool
 {
   $h = interceptHealState();
-  if (time() - $h['tried'] < 60 || !findPid()) {
+  if (storageStrict() || time() - $h['tried'] < 60 || !findPid()) {
     return false;
   }
   exec(INIT_SCRIPT . ' firewall_iptables >/dev/null 2>&1');
@@ -271,18 +271,22 @@ function state(): array
     'ui' => (function () use ($seen) {
       $w = uiWeb();
       return ['version' => UI_VERSION, 'seen' => $seen, 'conf_file' => CONF_FILE, 'https_port' => $w['https_port'], 'legacy_port' => $w['legacy_port'], 'auth' => authEnabled(), 'session' => sessionLife(), 'restart_check' => uiSettings()['restart_check'] !== false,
-        'provider' => uiSettings()['provider'], 'platform' => ROOT ? 'Keenetic' : 'OpenWrt', 'repo' => REPO_URL, 'update' => updateInfo() + ['running' => updateRunning()]];
+        'provider' => uiSettings()['provider'], 'storage' => STORAGE_MODE, 'platform' => ROOT ? 'Keenetic' : 'OpenWrt', 'repo' => REPO_URL, 'update' => updateInfo() + ['running' => updateRunning()]];
     })(),
     'undo' => (function () {
       $u = lastUndoable();
       return $u ? ['ts' => $u['ts'], 'files' => $u['files'], 'note' => $u['note']] : null;
     })(),
     'pending' => (function () {
-      pendingExpire(60);
+      if (!storageStrict()) {
+        pendingExpire(60);
+      }
       return pendingView();
     })(),
     'dns_set' => (function () {
-      dnsSetExpire();
+      if (!storageStrict()) {
+        dnsSetExpire();
+      }
       $v = dnsSetView();
       return $v && in_array($v['state'], ['working', 'pending'], true) ? $v : null;
     })(),

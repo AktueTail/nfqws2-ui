@@ -916,9 +916,9 @@ function lintCurrent(): array
 function lintCurrentRaw(): array
 {
   $deps = array_merge([CONF_FILE, LISTS_DIR, NFQWS_BIN, INIT_SCRIPT], array_values(luaFiles()));
-  return cached('lint-current', $deps, function () {
+  return cached(storageStrict() ? 'lint-current-ram' : 'lint-current', $deps, function () {
     $text = file_get_contents(CONF_FILE);
-    return lintConf(confRawVars($text), $text);
+    return lintConf(confRawVars($text), $text, !storageStrict());
   }, fn() => helpInfo()['full']);
 }
 

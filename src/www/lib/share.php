@@ -10,7 +10,7 @@ defined('API_FILE') || exit;
 // The relay does not answer — «Поделиться» offers the GitHub form, as before.
 // /tmp/nfqws-ui-relay (root only) — another address for a check before a release: a test relay or a local one
 define('COMMUNITY_RELAY', is_file('/tmp/nfqws-ui-relay') ? rtrim(trim((string)file_get_contents('/tmp/nfqws-ui-relay')), '/') : 'https://nfqws2-strategies.zemidala.workers.dev');
-define('SHARE_STATE', UI_CONF_DIR . '/share.json');   // queue for «help the base», first-seen days, the last send
+define('SHARE_STATE', UI_STATE_DIR . '/share.json');   // queue for «help the base», first-seen days, the last send
 const SHARE_KNOWN_FILE = '/tmp/nfqws-ui-known.json';
 const SHARE_STATS_FILE = '/tmp/nfqws-ui-share-stats.json';
 const SHARE_LEARN_OK = 5;        // a learned strategy goes to the base after 5 successes,
