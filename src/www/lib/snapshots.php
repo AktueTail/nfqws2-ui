@@ -828,19 +828,35 @@ function histLog(): array
 }
 
 // Запись файла через интерфейс: сначала фиксируем чужие правки и делаем снимок, потом пишем
-function writeWithBackup(string $path, string $content, string $note = ''): bool
+function writeWithBackup(string $path, string $content, string $note = '', ?string $expected = null): bool
 {
-  $content = normalizeText($content);
-  if (is_file($path) && file_get_contents($path) === $content) {
-    return true;
-  }
-  beforeChange($note);
-  // auto.list может принадлежать nobody: при замене сохраняем владельца и права.
-  if (!putSafe($path, $content, true)) {
+  $lock = @fopen(CONF_DIR . '/.ui-write.lock', 'ce');
+  if (!$lock || !flock($lock, LOCK_EX)) {
     return false;
   }
-  historyScan('интерфейс', $note);
-  return true;
+  try {
+    $content = normalizeText($content);
+    $old = @file_get_contents($path);
+    if ($expected !== null && ($old === false || md5($old) !== $expected)) {
+      return false;
+    }
+    if ($old === $content) {
+      return true;
+    }
+    beforeChange($note);
+    // Внешний редактор не держит наш замок: сверяем версию ещё раз после снимка.
+    if ($expected !== null && @md5_file($path) !== $expected) {
+      return false;
+    }
+    // auto.list может принадлежать nobody: при замене сохраняем владельца и права.
+    if (!putSafe($path, $content, true)) {
+      return false;
+    }
+    historyScan('интерфейс', $note);
+    return true;
+  } finally {
+    fclose($lock);
+  }
 }
 
 function beforeChange(string $note): void
